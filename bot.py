@@ -1,9 +1,13 @@
 """Anime Search Bot for Telegram (python-telegram-bot v21)."""
+import asyncio
+import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -11,8 +15,9 @@ from telegram.constants import ParseMode
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, MessageHandler, filters)
 
-from core import (DB, build_caption, esc, load_env, norm, parse_suggest,
-                  split_filters)
+from core import (DB, build_caption, esc, load_env, norm, parse_caption,
+                  parse_suggest, split_filters)
+from web import PAGE
 
 load_env()
 TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -30,10 +35,13 @@ _last_use = {}
 # ───────────────────────── keep-alive web server (Render free) ─────────────────────────
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
+        health = self.path.startswith("/health")
+        body = b"ok" if health else PAGE.encode("utf-8")
         self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Type", "text/plain" if health else "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(b"Anime bot is running")
+        self.wfile.write(body)
 
     def do_HEAD(self):
         self.send_response(200)
@@ -53,15 +61,19 @@ def keep_alive():
             while True:
                 time.sleep(600)
                 try:
-                    urllib.request.urlopen(url, timeout=20).read()
+                    urllib.request.urlopen(url.rstrip("/") + "/health", timeout=20).read()
                 except Exception:
                     pass
         threading.Thread(target=ping, daemon=True).start()
     log.info("Health server on port %s", port)
 
 
+EXTRA_ADMINS = set(db.admins())  # /add_admin দিয়ে যোগ করা admin
+BD_KEY = "backup_group"
+
+
 def is_admin(uid):
-    return uid in ADMINS
+    return uid in ADMINS or uid in EXTRA_ADMINS
 
 
 def kb(*rows):
@@ -176,6 +188,7 @@ def clean_link(text):
 async def finish(context, pid, link):
     p = db.get_pending(pid)
     aid = db.finish(pid, link)
+    await backup_to_group(context, aid)
     await context.bot.send_message(
         p["owner"],
         f"✅ <b>Saved!</b> ID: <code>{aid}</code>\n{summary(p)}\n"
@@ -224,7 +237,17 @@ async def admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     origin = getattr(m, "forward_origin", None)
     src_chat = getattr(getattr(origin, "chat", None), "id", None)
     src_msg = getattr(origin, "message_id", None)
-    ok = await new_pending(context, uid, m.photo[-1].file_id, m.caption, extract_link(m), src_chat, src_msg)
+    # backup group এর কপি forward করলে (Filters লাইন + বাটন থাকে) সরাসরি restore হয়
+    link = extract_link(m)
+    fm = re.search(r"Filters?\s*:\s*(.+)", m.caption)
+    if fm and link:
+        d = parse_caption(m.caption)
+        if d.get("title") and d.get("type"):
+            if not db.exists_same(d["title"], d.get("season"), d.get("movie"), link):
+                db.add_anime(d, m.photo[-1].file_id, link, None, None, split_filters(fm.group(1)))
+                await note_import(context, uid)
+            return
+    ok = await new_pending(context, uid, m.photo[-1].file_id, m.caption, link, src_chat, src_msg)
     if not ok:
         await m.reply_text("ℹ️ এই পোস্ট আগেই যোগ করা হয়েছে।")
 
@@ -355,7 +378,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "👑 <b>Admin Panel</b>\n\n"
             "/add_channel &lt;id&gt; — চ্যানেল যোগ\n/remove_channel &lt;id&gt;\n/channels — চ্যানেল লিস্ট\n"
             "/anime_filter_allow — (গ্রুপে) search চালু\n/anime_filter_disallow — (গ্রুপে) বন্ধ\n"
-            "/list — সাম্প্রতিক anime\n/delete &lt;id&gt; — মুছুন\n\n"
+            "/list — সাম্প্রতিক anime\n/delete &lt;id&gt; — মুছুন\n"
+            "/total — কতগুলো anime আছে\n/backup — backup ফাইল নাও\n/restore — backup ফাইল থেকে ফেরত\n"
+            "/add_admin &lt;id&gt; — নতুন admin (owner)\n/remove_admin &lt;id&gt;\n/admins — admin লিস্ট\n"
+            "/snac_backup_file_group — (গ্রুপে) নতুন anime এর কপি জমা হবে\n"
+            "/snac_backup_file_group_off — (গ্রুপে) বন্ধ\n\n"
             "পোস্ট forward করলেও যোগ হবে।", parse_mode=ParseMode.HTML)
     else:
         await update.message.reply_text("✨ Anime Search Bot — আমাকে অনুমোদিত গ্রুপে anime এর নাম লিখে সার্চ করো।")
@@ -413,6 +440,177 @@ async def pick_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
 
+# ───────────────────────── owner / total / admins ─────────────────────────
+def owner_only(fn):
+    async def wrap(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if update.effective_user and update.effective_user.id in ADMINS:
+            await fn(update, context)
+    return wrap
+
+
+@admin_only
+async def total_cmd(update, context):
+    s = db.stats()
+    bg = db.get_setting(BD_KEY)
+    await update.message.reply_text(
+        "📊 <b>SNAC Anime Stats</b>\n\n"
+        f"🎞 মোট anime: <b>{db.count()}</b>\n"
+        f"🎬 Movie: <b>{s.get('movie', 0)}</b>\n"
+        f"🍿 Season: <b>{s.get('season', 0)}</b>\n\n"
+        f"📢 Channels: {len(db.channels())}\n"
+        f"👥 Allowed groups: {len(db.groups())}\n"
+        f"👑 Admins: {len(set(ADMINS) | EXTRA_ADMINS)}\n"
+        f"💾 Backup group: {'✅ চালু' if bg else '❌ নেই'}",
+        parse_mode=ParseMode.HTML)
+
+
+@owner_only
+async def add_admin_cmd(update, context):
+    m = update.message
+    uid = None
+    if context.args and context.args[0].isdigit():
+        uid = int(context.args[0])
+    elif m.reply_to_message and m.reply_to_message.from_user:
+        uid = m.reply_to_message.from_user.id
+    if not uid:
+        await m.reply_text("Usage: /add_admin <user_id>\nঅথবা তার মেসেজে reply করে /add_admin দাও।")
+        return
+    if uid in ADMINS:
+        await m.reply_text("এই ব্যক্তি আগে থেকেই owner।")
+        return
+    db.add_admin(uid)
+    EXTRA_ADMINS.add(uid)
+    await m.reply_text(f"✅ নতুন admin যোগ হয়েছে: <code>{uid}</code>\nতাকে bot এ /start দিতে বলো।",
+                       parse_mode=ParseMode.HTML)
+
+
+@owner_only
+async def remove_admin_cmd(update, context):
+    m = update.message
+    if not context.args or not context.args[0].isdigit():
+        await m.reply_text("Usage: /remove_admin <user_id>")
+        return
+    uid = int(context.args[0])
+    if uid in ADMINS:
+        await m.reply_text("Owner কে বাদ দেওয়া যায় না।")
+        return
+    db.remove_admin(uid)
+    EXTRA_ADMINS.discard(uid)
+    await m.reply_text("🗑 Admin বাদ দেওয়া হয়েছে।")
+
+
+@admin_only
+async def admins_cmd(update, context):
+    lines = [f"👑 <code>{u}</code> (owner)" for u in ADMINS] + [f"🛡 <code>{u}</code>" for u in sorted(EXTRA_ADMINS)]
+    await update.message.reply_text("<b>Admins</b>\n\n" + "\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+# ───────────────────────── backup / restore ─────────────────────────
+async def send_backup_file(bot, chat_id, caption):
+    data = json.dumps(db.export_all(), ensure_ascii=False, indent=1).encode("utf-8")
+    name = "snac_backup_" + datetime.now(timezone(timedelta(hours=6))).strftime("%Y%m%d_%H%M") + ".json"
+    await bot.send_document(chat_id, data, filename=name, caption=caption)
+
+
+@admin_only
+async def backup_cmd(update, context):
+    if update.effective_chat.type != "private":
+        await update.message.reply_text("Backup নিতে bot এর inbox এ /backup দাও।")
+        return
+    cap = f"💾 SNAC Backup • {db.count()} anime\nRestore করতে: /restore দিয়ে এই ফাইল পাঠাও।"
+    await send_backup_file(context.bot, update.effective_chat.id, cap)
+    gid = db.get_setting(BD_KEY)
+    if gid:
+        try:
+            await send_backup_file(context.bot, int(gid), cap)
+        except Exception as e:
+            log.warning("backup group file failed: %s", e)
+
+
+@admin_only
+async def restore_cmd(update, context):
+    if update.effective_chat.type != "private":
+        return
+    context.bot_data.setdefault("restore", set()).add(update.effective_user.id)
+    await update.message.reply_text(
+        "♻️ <b>Restore চালু</b>\n\nএবার SNAC backup ফাইলটা (<code>snac_backup_...json</code>) এখানে "
+        "পাঠাও বা forward করো। সব anime, channel, group ও admin ফিরে আসবে।\n\n"
+        "💡 backup group এর anime কপিগুলো forward করলেও (এই কমান্ড ছাড়াই) restore হয়।",
+        parse_mode=ParseMode.HTML)
+
+
+async def admin_doc(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid, m = update.effective_user.id, update.message
+    if not is_admin(uid):
+        return
+    if uid not in context.bot_data.get("restore", set()):
+        await m.reply_text("Backup restore করতে আগে /restore লিখো, তারপর ফাইল পাঠাও।")
+        return
+    try:
+        f = await m.document.get_file()
+        data = json.loads(bytes(await f.download_as_bytearray()).decode("utf-8"))
+        if not data.get("snac_backup"):
+            raise ValueError("not a snac backup")
+    except Exception:
+        await m.reply_text("❌ এটা সঠিক SNAC backup ফাইল না।")
+        return
+    added, skipped = db.import_all(data)
+    EXTRA_ADMINS.update(db.admins())
+    context.bot_data["restore"].discard(uid)
+    await m.reply_text(f"✅ <b>Restore সম্পন্ন!</b>\n\n➕ নতুন যোগ: {added}\n⏭ আগে থেকেই ছিল: {skipped}\n"
+                       f"🎞 মোট এখন: {db.count()}", parse_mode=ParseMode.HTML)
+
+
+async def note_import(context, uid):
+    """একসাথে অনেক কপি forward করলে প্রতিটার আলাদা reply না দিয়ে শেষে একটা summary দেয়।"""
+    bd = context.bot_data
+    bd["imp"] = bd.get("imp", 0) + 1
+    bd["imp_stamp"] = time.time()
+    if bd.get("imp_task"):
+        return
+
+    async def run():
+        while time.time() - bd["imp_stamp"] < 4:
+            await asyncio.sleep(1)
+        n, bd["imp"], bd["imp_task"] = bd["imp"], 0, None
+        await context.bot.send_message(uid, f"♻️ {n}টি anime restore হয়েছে। মোট এখন: {db.count()}")
+
+    bd["imp_task"] = asyncio.create_task(run())
+
+
+async def backup_to_group(context, aid):
+    """নতুন anime যোগ হলে backup group এ তার কপি জমা রাখে।"""
+    gid = db.get_setting(BD_KEY)
+    if not gid:
+        return
+    a = db.get_anime(aid)
+    cap = build_caption(a, ICONS, "")[:880] + f"\n\n🔎 Filters: {esc(', '.join(db.keywords_of(aid)))}"
+    try:
+        await context.bot.send_photo(
+            int(gid), a["photo_id"], caption=cap[:1024], parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📥 Watch Now", url=a["link"])]]))
+    except Exception as e:
+        log.warning("backup group copy failed: %s", e)
+
+
+@admin_only
+async def backup_group_on(update, context):
+    if update.effective_chat.type == "private":
+        await update.message.reply_text("এই কমান্ড backup গ্রুপে দাও।")
+        return
+    db.set_setting(BD_KEY, update.effective_chat.id)
+    await update.message.reply_text(
+        "💾 <b>Backup group চালু!</b>\nএখন থেকে নতুন যে anime যোগ হবে তার কপি এখানে জমা হবে।\n\n"
+        "ডাটা হারিয়ে গেলে এই গ্রুপের মেসেজগুলো select করে bot এর inbox এ forward করলেই সব ফিরে আসবে।",
+        parse_mode=ParseMode.HTML)
+
+
+@admin_only
+async def backup_group_off(update, context):
+    db.del_setting(BD_KEY)
+    await update.message.reply_text("🚫 Backup group বন্ধ করা হলো।")
+
+
 def main():
     if not TOKEN or not ADMINS:
         raise SystemExit("BOT_TOKEN আর ADMIN_IDS সেট করো (.env ফাইলে)।")
@@ -426,6 +624,15 @@ def main():
     app.add_handler(CommandHandler("anime_filter_disallow", disallow_group, filters=filters.ChatType.GROUPS))
     app.add_handler(CommandHandler("list", list_anime))
     app.add_handler(CommandHandler("delete", delete_anime))
+    app.add_handler(CommandHandler(["total", "stats"], total_cmd))
+    app.add_handler(CommandHandler("add_admin", add_admin_cmd))
+    app.add_handler(CommandHandler("remove_admin", remove_admin_cmd))
+    app.add_handler(CommandHandler("admins", admins_cmd))
+    app.add_handler(CommandHandler("backup", backup_cmd))
+    app.add_handler(CommandHandler("restore", restore_cmd))
+    app.add_handler(CommandHandler("snac_backup_file_group", backup_group_on, filters=filters.ChatType.GROUPS))
+    app.add_handler(CommandHandler("snac_backup_file_group_off", backup_group_off, filters=filters.ChatType.GROUPS))
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.Document.ALL, admin_doc))
     app.add_handler(CallbackQueryHandler(admin_cb, pattern=r"^a:"))
     app.add_handler(CallbackQueryHandler(pick_cb, pattern=r"^pick:"))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & filters.PHOTO, channel_post))

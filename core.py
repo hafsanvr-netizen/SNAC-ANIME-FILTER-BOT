@@ -149,6 +149,8 @@ CREATE TABLE IF NOT EXISTS pending(
   id INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER, photo_id TEXT, caption TEXT,
   post_link TEXT, src_chat INTEGER, src_msg INTEGER, data TEXT, status TEXT DEFAULT 'new',
   filters TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS admins(user_id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 PG_SCHEMA = """
 CREATE TABLE IF NOT EXISTS anime(
@@ -164,6 +166,8 @@ CREATE TABLE IF NOT EXISTS pending(
   id SERIAL PRIMARY KEY, owner BIGINT, photo_id TEXT, caption TEXT,
   post_link TEXT, src_chat BIGINT, src_msg BIGINT, data TEXT, status TEXT DEFAULT 'new',
   filters TEXT, created TIMESTAMP DEFAULT now());
+CREATE TABLE IF NOT EXISTS admins(user_id BIGINT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 ACTIVE = ("ask_title", "ask_type", "ask_filters", "ask_link")
 RETRY = (psycopg2.OperationalError, psycopg2.InterfaceError) if psycopg2 else ()
@@ -302,20 +306,29 @@ class DB:
         if filters is not None:
             self._run("UPDATE pending SET filters=? WHERE id=?", (json.dumps(filters, ensure_ascii=False), pid))
 
-    def finish(self, pid, link):
-        p = self.get_pending(pid)
-        d = p["data"]
+    def add_anime(self, d, photo_id, link, src_chat, src_msg, filters):
         aid = self._run(
             "INSERT INTO anime(title,type,movie,season,episodes,quality,language,runtime,genres,"
             "photo_id,link,src_chat,src_msg) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (d.get("title"), d.get("type"), d.get("movie"), d.get("season"), d.get("episodes"),
              d.get("quality"), d.get("language"), d.get("runtime"), d.get("genres"),
-             p["photo_id"], link, p["src_chat"], p["src_msg"]), "id")
-        for k in set(p["filters"]) | {norm(d.get("title"))}:
+             photo_id, link, src_chat, src_msg), "id")
+        for k in set(filters or []) | {norm(d.get("title"))}:
             if k:
                 self._run("INSERT INTO keywords(anime_id, kw) VALUES(?,?)", (aid, k))
+        return aid
+
+    def finish(self, pid, link):
+        p = self.get_pending(pid)
+        aid = self.add_anime(p["data"], p["photo_id"], link, p["src_chat"], p["src_msg"], p["filters"])
         self._run("UPDATE pending SET status='done' WHERE id=?", (pid,))
         return aid
+
+    def exists_same(self, title, season, movie, link):
+        return self._run(
+            "SELECT id FROM anime WHERE lower(title)=lower(?) AND COALESCE(season,'')=? "
+            "AND COALESCE(movie,'')=? AND COALESCE(link,'')=? LIMIT 1",
+            (title or "", season or "", movie or "", link or ""), "one") is not None
 
     # -- anime --
     def get_anime(self, aid):
@@ -375,3 +388,66 @@ class DB:
         pool = [r for r in self._run("SELECT * FROM anime WHERE genres IS NOT NULL", fetch="all")
                 if re.search(rf"(?<!\w){re.escape(g)}", norm(r["genres"]))]
         return random.choice(pool) if pool else None
+
+    # -- admins / settings --
+    def add_admin(self, uid):
+        self._run("INSERT INTO admins(user_id) VALUES(?) ON CONFLICT DO NOTHING", (uid,))
+
+    def remove_admin(self, uid):
+        return self._run("DELETE FROM admins WHERE user_id=?", (uid,), "rows")
+
+    def admins(self):
+        return [r["user_id"] for r in self._run("SELECT user_id FROM admins", fetch="all")]
+
+    def groups(self):
+        return [r["chat_id"] for r in self._run("SELECT chat_id FROM groups_allowed", fetch="all")]
+
+    def set_setting(self, key, value):
+        self._run("INSERT INTO settings(key, value) VALUES(?,?) "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
+
+    def get_setting(self, key):
+        r = self._run("SELECT value FROM settings WHERE key=?", (key,), "one")
+        return r["value"] if r else None
+
+    def del_setting(self, key):
+        self._run("DELETE FROM settings WHERE key=?", (key,))
+
+    def stats(self):
+        return {r["type"]: r["n"] for r in self._run(
+            "SELECT type, COUNT(*) AS n FROM anime GROUP BY type", fetch="all")}
+
+    # -- backup / restore --
+    def export_all(self):
+        kws = {}
+        for r in self._run("SELECT anime_id, kw FROM keywords", fetch="all"):
+            kws.setdefault(r["anime_id"], []).append(r["kw"])
+        anime = []
+        for r in self._run("SELECT * FROM anime ORDER BY id", fetch="all"):
+            r.pop("created", None)
+            r["keywords"] = kws.get(r.pop("id"), [])
+            anime.append(r)
+        return {"snac_backup": 1, "anime": anime, "channels": self.channels(),
+                "groups": self.groups(), "admins": self.admins(),
+                "backup_group": self.get_setting("backup_group")}
+
+    def import_all(self, data):
+        added = skipped = 0
+        for a in data.get("anime", []):
+            if not a.get("title") or not a.get("photo_id") or not a.get("link"):
+                skipped += 1
+            elif self.exists_same(a["title"], a.get("season"), a.get("movie"), a["link"]):
+                skipped += 1
+            else:
+                self.add_anime(a, a["photo_id"], a["link"], a.get("src_chat"), a.get("src_msg"),
+                               a.get("keywords", []))
+                added += 1
+        for c in data.get("channels", []):
+            self.add_channel(int(c))
+        for g in data.get("groups", []):
+            self.allow_group(int(g))
+        for u in data.get("admins", []):
+            self.add_admin(int(u))
+        if data.get("backup_group") and not self.get_setting("backup_group"):
+            self.set_setting("backup_group", data["backup_group"])
+        return added, skipped

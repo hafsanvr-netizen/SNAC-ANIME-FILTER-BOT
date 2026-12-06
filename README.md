@@ -7,7 +7,7 @@ Render ফ্রি তে ফাইল মুছে যায়, তাই ড
 3. এটাই তোমার `DATABASE_URL`
 
 ## ২. GitHub এ আপলোড
-`bot.py`, `core.py`, `requirements.txt` repo তে রাখো। `.env` আপলোড করবে না।
+`bot.py`, `core.py`, `web.py`, `requirements.txt` repo তে রাখো। `.env` আপলোড করবে না।
 
 ## ৩. Render এ Web Service
 New → **Web Service** → repo কানেক্ট → Instance Type: **Free**
@@ -36,6 +36,23 @@ uptimerobot.com এ ফ্রি অ্যাকাউন্ট → New Monitor 
 | সার্চ | গ্রুপে anime এর নাম বা filter লেখো |
 | Suggest | `suggest`, `suggest me` → random; `suggest action` → genre থেকে random |
 | অন্যান্য | `/list`, `/delete <id>`, `/channels`, `/remove_channel <id>`, `/anime_filter_disallow` |
+
+## নতুন কমান্ড
+| কমান্ড | কাজ |
+|---|---|
+| `/total` (বা `/stats`) | কতগুলো anime, Movie/Season, channel, group, admin |
+| `/backup` | inbox এ `snac_backup_...json` ফাইল পাঠায় (এটা নিজের কাছে সেভ রাখো) |
+| `/restore` | এরপর backup ফাইল পাঠালে সব ফিরে আসে (anime, channel, group, admin) |
+| `/add_admin <id>` | নতুন admin (owner ছাড়া কেউ পারবে না)। তার মেসেজে reply করেও দেওয়া যায় |
+| `/remove_admin <id>`, `/admins` | বাদ দেওয়া ও লিস্ট |
+| `/snac_backup_file_group` | (গ্রুপে) এরপর নতুন anime যোগ হলে কপি ওই গ্রুপে জমা হয় |
+| `/snac_backup_file_group_off` | (গ্রুপে) বন্ধ |
+
+**ডাটা হারালে ফেরানোর দুই উপায়:**
+1. `/restore` দিয়ে backup ফাইল পাঠাও
+2. backup গ্রুপের মেসেজগুলো select করে bot এর inbox এ forward করো (কমান্ড লাগে না, নিজে নিজে restore হয়)
+
+ওয়েবসাইটে (Render URL) hacker-style SNAC ANIME পেজ দেখা যায়।
 
 ## লোকাল (Termux) এ চালাতে
 `DATABASE_URL` ফাঁকা রাখলে SQLite (`anime.db`) ব্যবহার হবে, আর `python bot.py` দিলেই চলবে।
