@@ -25,6 +25,7 @@ ADMINS = [int(x) for x in os.environ.get("ADMIN_IDS", "").replace(" ", "").split
 POWERED_BY = os.environ.get("POWERED_BY", "SNAC Hindi Dub Anime")
 ICONS = os.environ.get("PREMIUM_ICONS", "1") != "0"
 COOLDOWN = float(os.environ.get("COOLDOWN_SECONDS", "3"))
+WATCH = "𝗪𝗮𝘁𝗰𝗵 𝗡𝗼𝘄"  # inline বাটনে bold সম্ভব না, তাই bold Unicode অক্ষর (ইমোজি ছাড়া)
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
 log = logging.getLogger("anime-bot")
@@ -82,7 +83,7 @@ def kb(*rows):
 
 # ───────────────────────── card sender ─────────────────────────
 async def send_card(bot, chat_id, a, reply_to=None):
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton("📥 Watch Now", url=a["link"])]])
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton(WATCH, url=a["link"])]])
     await bot.send_photo(
         chat_id, a["photo_id"], caption=build_caption(a, ICONS, POWERED_BY),
         parse_mode=ParseMode.HTML, reply_markup=markup,
@@ -407,7 +408,8 @@ async def group_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if sug is not None:
         a = db.random_anime(sug)
         if not a:
-            await m.reply_text("😔 এই genre এ কিছু পাওয়া যায়নি।" if sug else "😔 ডাটাবেসে এখনো কিছু নেই।")
+            txt = "😔 এই genre এ কিছু পাওয়া যায়নি।" if sug else "😔 ডাটাবেসে এখনো কিছু নেই।"
+            await m.reply_text(f"<b>{txt}</b>", parse_mode=ParseMode.HTML)
             return
         await send_card(context.bot, chat.id, a, m.message_id)
     elif len(results) == 1:
@@ -417,7 +419,7 @@ async def group_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for a in results:
             tag = f"S{a['season']}" if a["season"] else "Movie" if a["type"] == "movie" else ""
             rows.append([(f"🎞 {a['title']} • {tag}".strip(" •"), f"pick:{a['id']}:{m.from_user.id}")])
-        await m.reply_text("🔍 <b>Multiple results found</b> — pick one 👇", parse_mode=ParseMode.HTML,
+        await m.reply_text("<b>🔍 Multiple results found — pick one 👇</b>", parse_mode=ParseMode.HTML,
                            reply_markup=kb(*rows))
 
 
@@ -588,7 +590,7 @@ async def backup_to_group(context, aid):
     try:
         await context.bot.send_photo(
             int(gid), a["photo_id"], caption=cap[:1024], parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📥 Watch Now", url=a["link"])]]))
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(WATCH, url=a["link"])]]))
     except Exception as e:
         log.warning("backup group copy failed: %s", e)
 
@@ -611,11 +613,32 @@ async def backup_group_off(update, context):
     await update.message.reply_text("🚫 Backup group বন্ধ করা হলো।")
 
 
+async def daily_backup_loop(app):
+    """প্রতি ২৪ ঘণ্টায় backup ফাইল backup group এ পাঠায় (গ্রুপ না থাকলে owner কে)।"""
+    await asyncio.sleep(30)
+    while True:
+        try:
+            last = float(db.get_setting("last_backup") or 0)
+            if time.time() - last >= 86400 and db.count() > 0:
+                gid = db.get_setting(BD_KEY)
+                target = int(gid) if gid else ADMINS[0]
+                await send_backup_file(app.bot, target, f"💾 Auto Backup (প্রতি ২৪ ঘণ্টা) • {db.count()} anime")
+                db.set_setting("last_backup", int(time.time()))
+                log.info("Daily backup sent to %s", target)
+        except Exception as e:
+            log.warning("daily backup failed: %s", e)
+        await asyncio.sleep(600)
+
+
+async def post_init(app):
+    app.bot_data["daily_backup"] = asyncio.create_task(daily_backup_loop(app))
+
+
 def main():
     if not TOKEN or not ADMINS:
         raise SystemExit("BOT_TOKEN আর ADMIN_IDS সেট করো (.env ফাইলে)।")
     keep_alive()
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("add_channel", add_channel))
     app.add_handler(CommandHandler("remove_channel", remove_channel))

@@ -110,9 +110,9 @@ def build_caption(a, icons=True, powered_by=""):
             rows.append(row(key, label, a[key]))
 
     body = f"{LINE}\n" + "\n".join(rows) + f"\n{LINE}"
-    out = f"<b>Title:- {esc(a['title'])}</b>\n\n<blockquote>{body}</blockquote>"
+    out = f"<b>Title:- {esc(a['title'])}</b>\n\n<blockquote><b>{body}</b></blockquote>"
     if powered_by:
-        out += f"\n\n<blockquote>» POWERED BY: <b>{esc(powered_by)}</b></blockquote>"
+        out += f"\n\n<blockquote><b>» POWERED BY: {esc(powered_by)}</b></blockquote>"
     return out[:1024]
 
 
