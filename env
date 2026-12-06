@@ -1,0 +1,12 @@
+# BotFather থেকে পাওয়া টোকেন
+BOT_TOKEN=9103909983:AAG3-Q9fiMxM8xPOdhN19PcdM-EzKQ0lG_s
+# Admin দের Telegram user id (একাধিক হলে কমা দিয়ে)। প্রথমজন চ্যানেল পোস্টের notification পাবে
+ADMIN_IDS=8728427543
+# কার্ডের নিচের "POWERED BY" লাইন। ফাঁকা রাখলে লাইনটা আসবে না
+POWERED_BY=SNAC Hindi Dub Anime
+# 1 = প্রিমিয়াম আইকন (🍿📺💎), 0 = সাধারণ • বুলেট
+PREMIUM_ICONS=0
+# একই ইউজার কত সেকেন্ড পরপর সার্চ করতে পারবে
+COOLDOWN_SECONDS=3
+# Postgres লিংক (Neon/Supabase)। সেট করলে SQLite এর বদলে এটা ব্যবহার হবে, ডাটা কখনো মুছবে না
+DATABASE_URL=
