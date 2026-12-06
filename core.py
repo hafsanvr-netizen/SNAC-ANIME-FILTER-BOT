@@ -75,12 +75,30 @@ def parse_caption(text):
                 continue
         if not seen_field and "title" not in data:
             data["title"] = TITLE_PREFIX.sub("", line).strip()
+    if not data.get("title"):
+        for raw in (text or "").splitlines():
+            line = re.sub(r"^[^\w]+", "", raw.strip()).strip()
+            if line and not FIELD_RE.match(line):
+                data["title"] = TITLE_PREFIX.sub("", line).strip()
+                break
+        else:
+            data["title"] = "Unknown"
+    # Movie নাকি Season: কখনো জিজ্ঞাসা করা হয় না, লেখা দেখে নিজেই ঠিক করে
+    mm = re.search(r"\bmovie\b\s*[-:–=]*\s*(\d+)", text or "", re.I)
+    rt = data.get("runtime", "")
     if "movie" in data:
-        data["type"] = "movie"
+        kind = "movie"
     elif "season" in data or "episodes" in data:
-        data["type"] = "season"
+        kind = "season"
+    elif mm or re.search(r"\bmovie\b", data["title"], re.I):
+        kind = "movie"
+    elif re.search(r"\b\d+\s*h\b|\b\d{2,3}\s*min", rt, re.I) and not re.search(r"per\s*ep", rt, re.I):
+        kind = "movie"
     else:
-        data["type"] = None
+        kind = "season"
+    if kind == "movie":
+        data.setdefault("movie", mm.group(1) if mm else "01")
+    data["type"] = kind
     return data
 
 
@@ -90,7 +108,7 @@ ICONS = {"movie": "🎬", "season": "🍿", "episodes": "📺", "quality": "💎
 LINE = "━━━━━━━━━━━━━━━━━━━━━━━"
 
 
-def build_caption(a, icons=True, powered_by=""):
+def build_caption(a, icons=True, powered_by="", powered_url=""):
     def row(key, label, value):
         mark = ICONS[key] if icons else "•"
         return f"{mark} {label}: {esc(value)}"
@@ -112,7 +130,10 @@ def build_caption(a, icons=True, powered_by=""):
     body = f"{LINE}\n" + "\n".join(rows) + f"\n{LINE}"
     out = f"<b>Title:- {esc(a['title'])}</b>\n\n<blockquote><b>{body}</b></blockquote>"
     if powered_by:
-        out += f"\n\n<blockquote><b>» POWERED BY: {esc(powered_by)}</b></blockquote>"
+        name = esc(powered_by)
+        if powered_url:
+            name = f'<a href="{html.escape(powered_url, quote=True)}">{name}</a>'
+        out += f"\n\n<blockquote><b>ᴘᴏᴡᴇʀᴇᴅ ʙʏ: {name}</b></blockquote>"
     return out[:1024]
 
 
@@ -352,6 +373,13 @@ class DB:
 
     def count(self):
         return self._run("SELECT COUNT(*) AS n FROM anime", fetch="one")["n"]
+
+    def find_anime(self, q="", limit=60):
+        q = (q or "").strip().lower()
+        if q:
+            return self._run("SELECT id,title,type,season,movie FROM anime WHERE lower(title) LIKE ? "
+                             "ORDER BY id DESC LIMIT ?", ("%" + q + "%", limit), "all")
+        return self.list_anime(limit)
 
     # -- search / suggest --
     def search(self, text, limit=8, max_words=6):

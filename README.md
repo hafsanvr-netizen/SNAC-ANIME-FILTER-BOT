@@ -56,3 +56,16 @@ uptimerobot.com এ ফ্রি অ্যাকাউন্ট → New Monitor 
 
 ## লোকাল (Termux) এ চালাতে
 `DATABASE_URL` ফাঁকা রাখলে SQLite (`anime.db`) ব্যবহার হবে, আর `python bot.py` দিলেই চলবে।
+
+## ওয়েবসাইট কন্ট্রোল প্যানেল
+- Render URL এ গিয়ে access key দাও (ডিফল্ট `medusa`)। বদলাতে Render Environment এ `WEB_PASSWORD` সেট করো।
+- ভিতরে: anime সংখ্যা, bot চালু/বন্ধ, চ্যানেল/গ্রুপ/admin যোগ-বাদ, backup ডাউনলোড ও restore, anime সার্চ ও ডিলিট।
+
+## পার্মানেন্ট সেটিং
+`bot.py` এর `PERM_CHANNELS`, `PERM_GROUPS`, `PERM_BACKUP_GROUP` প্রতিবার চালুর সময় নিজে যোগ হয়, ডাটা মুছলেও ফিরে আসে।
+
+## লিংক
+ফরওয়ার্ড/চ্যানেল পোস্টের `WATCH & DOWNLOAD` লেখার hyperlink (বা URL বাটন) থেকেই লিংক নেওয়া হয়, তাই bot শুধু filter নাম চায়।
+
+## Backup pin
+Daily backup ফাইল গ্রুপে pin হয় (আগেরটা unpin)। Bot কে গ্রুপে admin করে "Pin messages" অধিকার দিতে হবে।

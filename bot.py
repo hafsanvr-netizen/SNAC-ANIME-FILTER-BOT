@@ -6,18 +6,18 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
-from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
-                          ContextTypes, MessageHandler, filters)
+from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler,
+                          CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters)
 
 from core import (DB, build_caption, esc, load_env, norm, parse_caption,
                   parse_suggest, split_filters)
-from web import PAGE
+from web import start_server
 
 load_env()
 TOKEN = os.environ.get("BOT_TOKEN", "")
@@ -34,28 +34,10 @@ _last_use = {}
 
 
 # ───────────────────────── keep-alive web server (Render free) ─────────────────────────
-class Health(BaseHTTPRequestHandler):
-    def do_GET(self):
-        health = self.path.startswith("/health")
-        body = b"ok" if health else PAGE.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain" if health else "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_HEAD(self):
-        self.send_response(200)
-        self.end_headers()
-
-    def log_message(self, *args):
-        pass
-
-
 def keep_alive():
     """Render Web Service এ port খোলা রাখে, আর নিজেকে ping করে যাতে ঘুমিয়ে না পড়ে।"""
     port = int(os.environ.get("PORT", "10000"))
-    threading.Thread(target=HTTPServer(("0.0.0.0", port), Health).serve_forever, daemon=True).start()
+    start_server(port, Control)
     url = os.environ.get("RENDER_EXTERNAL_URL")
     if url:
         def ping():
@@ -71,6 +53,114 @@ def keep_alive():
 
 EXTRA_ADMINS = set(db.admins())  # /add_admin দিয়ে যোগ করা admin
 BD_KEY = "backup_group"
+POWERED_URL = os.environ.get("POWERED_URL", "https://t.me/SNAC_hindi_anime")
+
+# ── পার্মানেন্ট সেটিং (প্রতিবার চালুর সময় নিজে নিজে যোগ হয়, ডাটা মুছলেও ফিরে আসে) ──
+PERM_CHANNELS = (-1004461206049, -1003951185701)   # /add_channel
+PERM_GROUPS = (-1003989979649,)                    # /anime_filter_allow
+PERM_BACKUP_GROUP = -1006012735036                 # /snac_backup_file_group
+
+
+def seed():
+    for c in PERM_CHANNELS:
+        db.add_channel(c)
+    for g in PERM_GROUPS:
+        db.allow_group(g)
+    if not db.get_setting(BD_KEY):
+        db.set_setting(BD_KEY, PERM_BACKUP_GROUP)
+
+
+seed()
+STATE = {"on": db.get_setting("bot_enabled") != "0"}  # website থেকে চালু/বন্ধ
+
+
+class Control:
+    """ওয়েবসাইটের control panel এর জন্য।"""
+    password = os.environ.get("WEB_PASSWORD", "medusa")
+    secret = TOKEN or "snac"
+
+    @staticmethod
+    def enabled():
+        return STATE["on"]
+
+    @staticmethod
+    def set_enabled(v):
+        STATE["on"] = bool(v)
+        db.set_setting("bot_enabled", "1" if v else "0")
+
+    @staticmethod
+    def overview():
+        s = db.stats()
+        return {"total": db.count(), "movies": s.get("movie", 0), "seasons": s.get("season", 0),
+                "channels": db.channels(), "groups": db.groups(), "owners": list(ADMINS),
+                "admins": sorted(EXTRA_ADMINS), "backup_group": db.get_setting(BD_KEY),
+                "last_backup": db.get_setting("last_backup"),
+                "perm_channels": list(PERM_CHANNELS), "perm_groups": list(PERM_GROUPS)}
+
+    @staticmethod
+    def find(q):
+        return db.find_anime(q)
+
+    @staticmethod
+    def export_bytes():
+        return json.dumps(db.export_all(), ensure_ascii=False, indent=1).encode("utf-8")
+
+    @staticmethod
+    def import_bytes(raw):
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            if not data.get("snac_backup"):
+                raise ValueError
+        except Exception:
+            return "Invalid SNAC backup file"
+        added, skipped = db.import_all(data)
+        EXTRA_ADMINS.update(db.admins())
+        seed()
+        return f"Restore complete: {added} added, {skipped} already existed"
+
+    @staticmethod
+    def act(op, val):
+        val = (val or "").strip()
+        if op == "toggle":
+            Control.set_enabled(val == "start")
+            return "BOT ONLINE" if val == "start" else "BOT STOPPED"
+        if not re.fullmatch(r"-?\d+", val):
+            return "Invalid number"
+        n = int(val)
+        if op == "add_channel":
+            db.add_channel(n)
+            return f"Channel added: {n}"
+        if op == "rm_channel":
+            if n in PERM_CHANNELS:
+                return "Permanent channel can't be removed"
+            db.remove_channel(n)
+            return "Channel removed"
+        if op == "add_group":
+            db.allow_group(n)
+            return f"Group allowed: {n}"
+        if op == "rm_group":
+            if n in PERM_GROUPS:
+                return "Permanent group can't be removed"
+            db.disallow_group(n)
+            return "Group removed"
+        if op == "set_bd":
+            db.set_setting(BD_KEY, n)
+            return f"Backup group set: {n}"
+        if op == "add_admin":
+            if n in ADMINS:
+                return "Already an owner"
+            db.add_admin(n)
+            EXTRA_ADMINS.add(n)
+            return f"Admin added: {n}"
+        if op == "rm_admin":
+            if n in ADMINS:
+                return "Owner can't be removed"
+            db.remove_admin(n)
+            EXTRA_ADMINS.discard(n)
+            return "Admin removed"
+        if op == "del_anime":
+            return "Anime deleted" if db.delete_anime(n) else "Anime not found"
+        return "Unknown action"
 
 
 def is_admin(uid):
@@ -85,7 +175,7 @@ def kb(*rows):
 async def send_card(bot, chat_id, a, reply_to=None):
     markup = InlineKeyboardMarkup([[InlineKeyboardButton(WATCH, url=a["link"])]])
     await bot.send_photo(
-        chat_id, a["photo_id"], caption=build_caption(a, ICONS, POWERED_BY),
+        chat_id, a["photo_id"], caption=build_caption(a, ICONS, POWERED_BY, POWERED_URL),
         parse_mode=ParseMode.HTML, reply_markup=markup,
         reply_to_message_id=reply_to, allow_sending_without_reply=True)
 
@@ -113,7 +203,7 @@ async def send_prompt(context, p):
         markup = kb([("🎬 Movie", f"a:type:{pid}:movie"), ("🍿 Season", f"a:type:{pid}:season")],
                     [("⏭ Skip", f"a:skip:{pid}")])
     elif st == "ask_filters":
-        text = (head + "🔎 <b>Filter নাম</b> দাও (কমা দিয়ে আলাদা করে)\n"
+        text = (head + "🔎 <b>Filter নাম</b> দাও (কমা দিয়ে আলাদা করে)\nলিংক পোস্ট থেকেই নেওয়া হবে।\n"
                 "উদাহরণ: <code>Dr, dr stone, stone</code>")
         rows = []
         old = db.find_by_title(p["data"].get("title"))
@@ -139,12 +229,7 @@ async def goto(context, pid, status):
 
 
 def first_step(p):
-    d = p["data"]
-    if not d.get("title"):
-        return "ask_title"
-    if not d.get("type"):
-        return "ask_type"
-    return "ask_filters"
+    return "ask_filters"  # শুধু filter নাম চাওয়া হয়; নাম, টাইপ ও লিংক পোস্ট থেকেই আসে
 
 
 async def advance(context, owner):
@@ -169,6 +254,20 @@ async def new_pending(context, owner, photo_id, caption, post_link, src_chat, sr
 
 
 def extract_link(msg):
+    """WATCH & DOWNLOAD লেখার ভিতরের hyperlink (create link) অথবা URL বাটন থেকে লিংক নেয়।"""
+    try:
+        ents = msg.parse_caption_entities(["text_link"])
+    except Exception:
+        ents = {}
+    other = None
+    for e, text in ents.items():
+        t = unicodedata.normalize("NFKC", text).upper()
+        if "WATCH" in t or "DOWNLOAD" in t:
+            return e.url
+        if other is None and "SNAC" not in t and e.url.rstrip("/") != POWERED_URL.rstrip("/"):
+            other = e.url
+    if other:
+        return other
     try:
         for row in msg.reply_markup.inline_keyboard:
             for b in row:
@@ -220,7 +319,10 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await m.reply_text("কমপক্ষে একটা filter নাম দাও।")
             return
         db.update_pending(pid, filters=kws)
-        await goto(context, pid, "ask_link")
+        if p["post_link"]:
+            await finish(context, pid, p["post_link"])
+        else:
+            await goto(context, pid, "ask_link")
     elif st == "ask_link":
         link = clean_link(m.text)
         if not link:
@@ -292,7 +394,10 @@ async def admin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif act == "reuse":
         old = db.find_by_title(p["data"].get("title"))
         db.update_pending(pid, filters=db.keywords_of(old["id"]))
-        await goto(context, pid, "ask_link")
+        if p["post_link"]:
+            await finish(context, pid, p["post_link"])
+        else:
+            await goto(context, pid, "ask_link")
     elif act == "uselink" and p["post_link"]:
         await finish(context, pid, p["post_link"])
 
@@ -326,6 +431,9 @@ async def remove_channel(update, context):
     if not context.args or not context.args[0].lstrip("-").isdigit():
         await update.message.reply_text("Usage: /remove_channel <channel_id>")
         return
+    if int(context.args[0]) in PERM_CHANNELS:
+        await update.message.reply_text("এটা পার্মানেন্ট চ্যানেল, বাদ দেওয়া যাবে না।")
+        return
     db.remove_channel(int(context.args[0]))
     await update.message.reply_text("🗑 Channel বাদ দেওয়া হয়েছে।")
 
@@ -347,6 +455,9 @@ async def allow_group(update, context):
 
 @admin_only
 async def disallow_group(update, context):
+    if update.effective_chat.id in PERM_GROUPS:
+        await update.message.reply_text("এটা পার্মানেন্ট গ্রুপ, বন্ধ করা যাবে না।")
+        return
     db.disallow_group(update.effective_chat.id)
     await update.message.reply_text("🚫 এই গ্রুপে Anime Search বন্ধ করা হলো।")
 
@@ -511,7 +622,7 @@ async def admins_cmd(update, context):
 async def send_backup_file(bot, chat_id, caption):
     data = json.dumps(db.export_all(), ensure_ascii=False, indent=1).encode("utf-8")
     name = "snac_backup_" + datetime.now(timezone(timedelta(hours=6))).strftime("%Y%m%d_%H%M") + ".json"
-    await bot.send_document(chat_id, data, filename=name, caption=caption)
+    return await bot.send_document(chat_id, data, filename=name, caption=caption)
 
 
 @admin_only
@@ -524,7 +635,8 @@ async def backup_cmd(update, context):
     gid = db.get_setting(BD_KEY)
     if gid:
         try:
-            await send_backup_file(context.bot, int(gid), cap)
+            msg = await send_backup_file(context.bot, int(gid), cap)
+            await pin_backup(context.bot, int(gid), msg)
         except Exception as e:
             log.warning("backup group file failed: %s", e)
 
@@ -558,6 +670,7 @@ async def admin_doc(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     added, skipped = db.import_all(data)
     EXTRA_ADMINS.update(db.admins())
+    seed()
     context.bot_data["restore"].discard(uid)
     await m.reply_text(f"✅ <b>Restore সম্পন্ন!</b>\n\n➕ নতুন যোগ: {added}\n⏭ আগে থেকেই ছিল: {skipped}\n"
                        f"🎞 মোট এখন: {db.count()}", parse_mode=ParseMode.HTML)
@@ -613,16 +726,38 @@ async def backup_group_off(update, context):
     await update.message.reply_text("🚫 Backup group বন্ধ করা হলো।")
 
 
+async def pin_backup(bot, chat_id, msg):
+    """backup ফাইল গ্রুপে pin করে (আগেরটা unpin হয়)। Bot এর pin করার admin অধিকার লাগবে।"""
+    try:
+        old = db.get_setting(f"pin_{chat_id}")
+        if old:
+            try:
+                await bot.unpin_chat_message(chat_id, message_id=int(old))
+            except Exception:
+                pass
+        await bot.pin_chat_message(chat_id, msg.message_id, disable_notification=True)
+        db.set_setting(f"pin_{chat_id}", msg.message_id)
+    except Exception as e:
+        log.warning("pin failed: %s", e)
+
+
+async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """ওয়েবসাইট থেকে bot বন্ধ থাকলে সব আপডেট থামিয়ে দেয়।"""
+    if not STATE["on"]:
+        raise ApplicationHandlerStop
+
+
 async def daily_backup_loop(app):
     """প্রতি ২৪ ঘণ্টায় backup ফাইল backup group এ পাঠায় (গ্রুপ না থাকলে owner কে)।"""
     await asyncio.sleep(30)
     while True:
         try:
             last = float(db.get_setting("last_backup") or 0)
-            if time.time() - last >= 86400 and db.count() > 0:
+            if time.time() - last >= 86400 and db.count() > 0 and STATE["on"]:
                 gid = db.get_setting(BD_KEY)
                 target = int(gid) if gid else ADMINS[0]
-                await send_backup_file(app.bot, target, f"💾 Auto Backup (প্রতি ২৪ ঘণ্টা) • {db.count()} anime")
+                msg = await send_backup_file(app.bot, target, f"Auto Backup (প্রতি ২৪ ঘণ্টা) • {db.count()} anime")
+                await pin_backup(app.bot, target, msg)
                 db.set_setting("last_backup", int(time.time()))
                 log.info("Daily backup sent to %s", target)
         except Exception as e:
@@ -639,6 +774,7 @@ def main():
         raise SystemExit("BOT_TOKEN আর ADMIN_IDS সেট করো (.env ফাইলে)।")
     keep_alive()
     app = Application.builder().token(TOKEN).post_init(post_init).build()
+    app.add_handler(TypeHandler(Update, gate), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("add_channel", add_channel))
     app.add_handler(CommandHandler("remove_channel", remove_channel))
