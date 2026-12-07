@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import html
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -153,6 +154,25 @@ input[type=text]:focus,input[type=search]:focus{border-color:var(--g);box-shadow
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:560px){.two{grid-template-columns:1fr}}
 input[type=file]{display:none}
+textarea,select{width:100%;padding:11px 13px;background:rgba(0,0,0,.55);border:1px solid rgba(0,255,102,.35);border-radius:10px;color:#eafff2;font:600 15px "Courier New",monospace;outline:none;margin-bottom:10px}
+textarea{min-height:110px;resize:vertical}
+select option{background:#001a0a}
+.drop{display:block;padding:18px;border:2px dashed rgba(0,255,102,.45);border-radius:12px;text-align:center;color:#7dffb0;cursor:pointer;font:700 12px Orbitron,monospace;letter-spacing:.12em;margin-bottom:10px;word-break:break-all}
+.drop.on{background:rgba(0,255,102,.1);border-color:#0f0}
+#pv img,#pv video{max-width:100%;max-height:220px;border-radius:10px;margin-bottom:10px;border:1px solid rgba(0,255,102,.3)}
+.chk{display:flex;align-items:center;gap:8px;margin-bottom:10px;color:#9affc4}
+.bar{height:5px;border-radius:3px;background:rgba(255,255,255,.08);margin-bottom:10px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#00ff66,#00e5ff);transition:width .15s}
+.views{display:flex;gap:8px;flex-wrap:wrap}
+.views a{flex:1;min-width:130px;text-align:center}
+.arow{padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.05);margin:8px 0}
+.arow.dupe{border-color:rgba(255,59,107,.55);background:rgba(255,59,107,.06)}
+.arow .top2{display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+.arow .nm{flex:1;min-width:0;font-weight:700;font-size:17px;color:#fff;word-break:break-word;line-height:1.25}
+.meta{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{font:600 11px "Courier New",monospace;padding:3px 8px;border-radius:999px;background:rgba(0,255,102,.1);border:1px solid rgba(0,255,102,.3);color:#9affc4}
+.lock.dp{color:#ff3b6b;border-color:rgba(255,59,107,.5)}
 </style></head>
 <body>
 <canvas id="c"></canvas>
@@ -167,6 +187,7 @@ input[type=file]{display:none}
 __MSG__
 <div class="card"><h2>// OVERVIEW</h2><div class="grid">__STATS__</div></div>
 <div class="card"><h2>// BOT POWER</h2>__POWER__</div>
+__POSTCARD__
 <div class="card" id="channels"><h2>// CHANNELS</h2>__CHANNELS__
  <form class="add" method="post" action="/act"><input type="hidden" name="op" value="add_channel"><input type="text" name="val" placeholder="-100xxxxxxxxxx" required><button class="btn">ADD</button></form></div>
 <div class="card" id="groups"><h2>// ALLOWED GROUPS</h2>__GROUPS__
@@ -175,12 +196,36 @@ __MSG__
 <div class="card" id="admins"><h2>// ADMINS</h2>__ADMINS__
  <form class="add" method="post" action="/act"><input type="hidden" name="op" value="add_admin"><input type="text" name="val" placeholder="Telegram user id" required><button class="btn">ADD</button></form></div>
 <div class="card" id="anime"><h2>// ANIME LIBRARY</h2>
- <form class="add" method="get" action="/" style="margin-top:0"><input type="search" name="q" value="__Q__" placeholder="Search title..."><button class="btn">SEARCH</button></form>
+ __VIEWS__
+ <form class="add" method="get" action="/" style="margin-top:12px"><input type="hidden" name="view" value="__VIEW__"><input type="search" name="q" value="__Q__" placeholder="Search title or filter..."><button class="btn">SEARCH</button></form>
  <div style="margin-top:10px">__ANIME__</div></div>
 </div>
 <div class="scan"></div><div class="vig"></div>
 <script>
 __RAIN__
+var G=function(i){return document.getElementById(i)};
+function ps(t,bad){var e=G('ps');e.textContent=t;e.style.color=bad?'#ff3b6b':'#6fcf97'}
+function pick(){var f=G('fl').files[0],dn=G('dn'),pv=G('pv');pv.innerHTML='';
+ if(!f){dn.textContent='TAP TO ATTACH PHOTO / VIDEO / FILE';return}
+ dn.textContent=f.name+' ('+(f.size/1048576).toFixed(1)+' MB)';
+ var u=URL.createObjectURL(f);
+ if(f.type.indexOf('image/')==0){var im=document.createElement('img');im.src=u;pv.appendChild(im)}
+ else if(f.type.indexOf('video/')==0){var v=document.createElement('video');v.src=u;v.controls=true;v.muted=true;pv.appendChild(v)}}
+(function(){var fl=G('fl'),dr=G('drop');if(!fl)return;fl.onchange=pick;
+ ['dragover','dragenter'].forEach(function(e){dr.addEventListener(e,function(ev){ev.preventDefault();dr.classList.add('on')})});
+ ['dragleave','drop'].forEach(function(e){dr.addEventListener(e,function(ev){ev.preventDefault();dr.classList.remove('on')})});
+ dr.addEventListener('drop',function(ev){if(ev.dataTransfer.files.length){fl.files=ev.dataTransfer.files;pick()}})})();
+function sendPost(e){e.preventDefault();var f=G('fl').files[0],t=G('tx').value;
+ if(!t.trim()&&!f){ps('Write something or attach a file',1);return false}
+ if(f&&f.size>48*1048576){ps('File too large (max 48 MB)',1);return false}
+ var fd=new FormData();fd.append('target',G('tg').value);fd.append('text',t);fd.append('bold',G('bd').checked?'1':'0');
+ if(f)fd.append('file',f,f.name);
+ var x=new XMLHttpRequest();x.open('POST','/post');
+ x.upload.onprogress=function(p){if(p.lengthComputable)G('pb').style.width=(p.loaded/p.total*100)+'%'};
+ x.onload=function(){G('sb').disabled=false;G('pb').style.width='0';
+  try{var j=JSON.parse(x.responseText);ps(j.msg,!j.ok);if(j.ok){G('tx').value='';G('fl').value='';pick()}}catch(_){ps('Session expired or server error',1)}};
+ x.onerror=function(){G('sb').disabled=false;ps('Network error',1)};
+ G('sb').disabled=true;ps('Uploading...');x.send(fd);return false}
 function restore(inp){var f=inp.files[0];if(!f)return;var r=new FileReader();
 r.onload=function(){fetch('/restore',{method:'POST',body:r.result,headers:{'Content-Type':'text/plain'}}).then(function(x){return x.json()}).then(function(j){location.href='/?m='+encodeURIComponent(j.msg)+'#backup'}).catch(function(){alert('Restore failed')})};
 r.readAsText(f)}
@@ -210,7 +255,7 @@ def render_login(err=""):
             .replace("__RAIN__", RAIN_JS).replace("__ERR__", e))
 
 
-def render_dash(ctrl, msg="", q=""):
+def render_dash(ctrl, msg="", q="", view="all"):
     o = ctrl.overview()
     on = ctrl.enabled()
     pill = ('<span class="pill on"><i></i>ONLINE</span>' if on
@@ -253,22 +298,90 @@ def render_dash(ctrl, msg="", q=""):
           '<input type="file" accept=".json,application/json" onchange="restore(this)"></label></div>')
     admins = "".join('<div class="row"><code>%s</code><span class="lock">OWNER</span></div>' % h(i) for i in o["owners"])
     admins += "".join('<div class="row"><code>%s</code>%s</div>' % (h(i), _act_form("rm_admin", i, "REMOVE")) for i in o["admins"])
-    rows = ctrl.find(q)
-    if rows:
-        anime = ""
-        for a in rows:
-            tag = "MOVIE" if a["type"] == "movie" else ("S%s" % a["season"] if a.get("season") else "")
-            anime += ('<div class="row"><span class="t">%s</span>%s<code>#%s</code>%s</div>' % (
-                h(a["title"]), '<span class="tagx">%s</span>' % h(tag) if tag else "", a["id"],
-                _act_form("del_anime", a["id"], "DELETE")))
-    else:
-        anime = '<p class="muted">No anime found.</p>'
+    view = "dup" if view == "dup" else "all"
+    rows, dup_n, total_n = ctrl.library(view, q)
+    anime = ""
+    for a in rows:
+        tag = "MOVIE" if a["type"] == "movie" else ("S%s" % a["season"] if a.get("season") else "")
+        status = ""
+        if a["dup"]:
+            status = ('<span class="lock">ORIGINAL</span>' if a["original"]
+                      else '<span class="lock dp">DUPLICATE</span>')
+        chips = "".join('<span class="chip">%s</span>' % h(k) for k in a["filters"])
+        anime += ('<div class="arow%s"><div class="top2"><div class="nm">%s</div>%s</div>'
+                  '<div class="meta">%s%s<code>#%s</code></div><div class="chips">%s</div></div>' % (
+                      " dupe" if a["dup"] else "", h(a["title"]), _act_form("del_anime", a["id"], "DELETE"),
+                      '<span class="tagx">%s</span>' % h(tag) if tag else "", status, a["id"], chips))
+    if not anime:
+        anime = '<p class="muted">%s</p>' % ("No duplicates found. Everything is unique." if view == "dup" else "No anime found.")
+    qs = "&q=" + urllib.parse.quote(q) if q else ""
+    views = ('<div class="views"><a class="btn%s" href="/?view=dup%s#anime">DUPLICATES (%d)</a>'
+             '<a class="btn%s" href="/?view=all%s#anime">ALL (%d)</a></div>' % (
+                 "" if view == "dup" else " ghost", qs, dup_n, "" if view == "all" else " ghost", qs, total_n))
+    if view == "dup" and dup_n:
+        views += '<div style="margin-top:10px">%s</div>' % _act_form(
+            "dedupe", "1", "DELETE ALL DUPLICATES (KEEP OLDEST)", "btn red big")
+    postcard = render_post_card(ctrl)
     m = '<div class="msg">%s</div>' % h(msg) if msg else ""
     return (DASH_PAGE.replace("__FONTS__", FONTS).replace("__COMMON__", COMMON_CSS)
             .replace("__RAIN__", RAIN_JS).replace("__PILL__", pill).replace("__MSG__", m)
             .replace("__STATS__", stats).replace("__POWER__", power).replace("__CHANNELS__", channels)
             .replace("__GROUPS__", groups).replace("__BACKUP__", backup).replace("__ADMINS__", admins)
+            .replace("__POSTCARD__", postcard).replace("__VIEWS__", views).replace("__VIEW__", h(view))
             .replace("__Q__", h(q)).replace("__ANIME__", anime))
+
+
+def parse_multipart(ctype, body):
+    """multipart/form-data কে {name: (filename, content_type, bytes)} এ ভাঙে (cgi ছাড়া)।"""
+    m = re.search(r'boundary="?([^";]+)"?', ctype or "")
+    if not m:
+        return {}
+    delim = b"--" + m.group(1).encode()
+    out = {}
+    for chunk in body.split(delim)[1:]:
+        if chunk.startswith(b"--"):
+            break
+        if chunk.startswith(b"\r\n"):
+            chunk = chunk[2:]
+        if chunk.endswith(b"\r\n"):
+            chunk = chunk[:-2]
+        head, sep, data = chunk.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        hd = head.decode("utf-8", "replace")
+        nm = re.search(r'name="([^"]*)"', hd)
+        if not nm:
+            continue
+        fn = re.search(r'filename="([^"]*)"', hd)
+        ct = re.search(r"content-type:\s*([^\r\n]+)", hd, re.I)
+        out[nm.group(1)] = (fn.group(1) if fn else None, ct.group(1).strip() if ct else None, data)
+    return out
+
+
+def render_post_card(ctrl):
+    o = ctrl.overview()
+    opts = ""
+    seen = set()
+    for label, ids in (("Group", o["groups"]), ("Channel", o["channels"]),
+                       ("Backup group", [o["backup_group"]] if o["backup_group"] else [])):
+        for i in ids:
+            if str(i) in seen:
+                continue
+            seen.add(str(i))
+            opts += '<option value="%s">%s  %s</option>' % (h(i), label, h(i))
+    if not opts:
+        return '<div class="card"><h2>// POST TO GROUP</h2><p class="muted">Add a group first.</p></div>'
+    return (
+        '<div class="card" id="post"><h2>// POST TO GROUP</h2>'
+        '<form onsubmit="return sendPost(event)">'
+        '<select id="tg">%s</select>'
+        '<textarea id="tx" placeholder="Write your message..."></textarea>'
+        '<label class="drop" id="drop"><input type="file" id="fl"><span id="dn">TAP TO ATTACH PHOTO / VIDEO / FILE</span></label>'
+        '<div id="pv"></div>'
+        '<label class="chk"><input type="checkbox" id="bd" checked> Bold text</label>'
+        '<div class="bar"><i id="pb"></i></div>'
+        '<button class="btn big" id="sb">POST NOW</button></form>'
+        '<p class="muted" id="ps">Sent by the bot. Max file size 48 MB.</p></div>' % opts)
 
 
 def start_server(port, ctrl):
@@ -335,7 +448,7 @@ def start_server(port, ctrl):
                                  extra=[("Content-Disposition", 'attachment; filename="%s"' % name)])
             if u.path == "/":
                 if self.authed():
-                    return self.send(render_dash(ctrl, qs.get("m", ""), qs.get("q", "")))
+                    return self.send(render_dash(ctrl, qs.get("m", ""), qs.get("q", ""), qs.get("view", "all")))
                 return self.send(render_login())
             self.send("not found", 404, "text/plain")
 
@@ -359,6 +472,20 @@ def start_server(port, ctrl):
                 return self.send(render_login("ACCESS DENIED"), 401)
             if path == "/logout":
                 return self.redirect("/", [("Set-Cookie", "snac=; Path=/; Max-Age=0")])
+            if path == "/post":
+                if not self.authed():
+                    return self.send(json.dumps({"ok": False, "msg": "Session expired - login again"}), 401, "application/json")
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 52 * 1024 * 1024:
+                    return self.send(json.dumps({"ok": False, "msg": "File too large (max 48 MB)"}), 413, "application/json")
+                parts = parse_multipart(self.headers.get("Content-Type", ""), self.rfile.read(n))
+                text = parts.get("text", (None, None, b""))[2].decode("utf-8", "ignore")
+                target = parts.get("target", (None, None, b""))[2].decode("utf-8", "ignore")
+                bold = parts.get("bold", (None, None, b"1"))[2] == b"1"
+                f = parts.get("file")
+                file = (f[0] or "file", f[1], f[2]) if f and f[0] and f[2] else None
+                ok, msg = ctrl.post(target, text, bold, file)
+                return self.send(json.dumps({"ok": ok, "msg": msg}), ctype="application/json")
             if not self.authed():
                 return self.redirect("/")
             if path == "/act":
@@ -366,7 +493,7 @@ def start_server(port, ctrl):
                 msg = ctrl.act(f.get("op", ""), f.get("val", ""))
                 anchor = {"add_channel": "channels", "rm_channel": "channels", "add_group": "groups",
                           "rm_group": "groups", "set_bd": "backup", "add_admin": "admins",
-                          "rm_admin": "admins", "del_anime": "anime"}.get(f.get("op", ""), "")
+                          "rm_admin": "admins", "del_anime": "anime", "dedupe": "anime"}.get(f.get("op", ""), "")
                 return self.redirect("/?m=" + urllib.parse.quote(msg) + ("#" + anchor if anchor else ""))
             if path == "/restore":
                 raw = self.body(30 * 1024 * 1024)

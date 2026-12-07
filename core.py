@@ -10,6 +10,9 @@ import random
 import re
 import sqlite3
 import threading
+import urllib.error
+import urllib.request
+import uuid
 from pathlib import Path
 
 try:
@@ -374,6 +377,53 @@ class DB:
     def count(self):
         return self._run("SELECT COUNT(*) AS n FROM anime", fetch="one")["n"]
 
+    def _dup_groups(self, rows):
+        groups = {}
+        for r in rows:
+            key = (norm(r["title"]), r["season"] or "", r["movie"] or "", r["type"])
+            r["_key"] = key
+            groups.setdefault(key, []).append(r["id"])
+        return {k: ids for k, ids in groups.items() if len(ids) > 1}
+
+    def library(self, view="all", q="", limit=1000):
+        """Website library. view='dup' হলে একই নাম+season/movie যে anime ২+ বার আছে শুধু সেগুলো।
+        Returns (rows, duplicate_count, total)."""
+        kws = {}
+        for r in self._run("SELECT anime_id, kw FROM keywords ORDER BY kw", fetch="all"):
+            kws.setdefault(r["anime_id"], []).append(r["kw"])
+        rows = self._run("SELECT id,title,type,season,movie FROM anime", fetch="all")
+        total = len(rows)
+        dups = self._dup_groups(rows)
+        dup_ids = {i for ids in dups.values() for i in ids}
+        first = {k: min(ids) for k, ids in dups.items()}
+
+        def sk(r):
+            digits = re.sub(r"\D", "", r["season"] or "")
+            return (norm(r["title"]), int(digits) if digits else 0, r["id"])
+
+        ql = (q or "").strip().lower()
+        out = []
+        for r in sorted(rows, key=sk):
+            r["filters"] = kws.get(r["id"], [])
+            r["dup"] = r["id"] in dup_ids
+            r["original"] = first.get(r["_key"]) == r["id"]
+            del r["_key"]
+            if view == "dup" and not r["dup"]:
+                continue
+            if ql and ql not in r["title"].lower() and not any(ql in k for k in r["filters"]):
+                continue
+            out.append(r)
+        return out[:limit], len(dup_ids), total
+
+    def remove_duplicates(self):
+        rows = self._run("SELECT id,title,type,season,movie FROM anime", fetch="all")
+        removed = 0
+        for ids in self._dup_groups(rows).values():
+            for i in sorted(ids)[1:]:
+                self.delete_anime(i)
+                removed += 1
+        return removed
+
     def find_anime(self, q="", limit=60):
         q = (q or "").strip().lower()
         if q:
@@ -479,3 +529,86 @@ class DB:
         if data.get("backup_group") and not self.get_setting("backup_group"):
             self.set_setting("backup_group", data["backup_group"])
         return added, skipped
+
+
+# ───────────────────────── Telegram posting (website → group) ─────────────────────────
+def _tg_call(api, method, fields, fkey=None, file=None):
+    boundary = uuid.uuid4().hex
+    parts = []
+    for k, v in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    if file:
+        fname, ctype, content = file
+        safe = re.sub(r'["\r\n]', "_", fname or "file")
+        parts.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{fkey}"; filename="{safe}"\r\n'
+                      f'Content-Type: {ctype}\r\n\r\n').encode("utf-8"))
+        parts.append(content)
+        parts.append(b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    req = urllib.request.Request(api + method, b"".join(parts),
+                                 {"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            j = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            j = json.loads(e.read())
+        except Exception:
+            return False, f"Telegram error {e.code}"
+    except Exception:
+        return False, "Network error talking to Telegram"
+    return bool(j.get("ok")), j.get("description", "")
+
+
+def tg_post(token, chat, text, bold=True, file=None, base="https://api.telegram.org"):
+    """text / photo / video / file কে chat এ পাঠায়। file = (filename, content_type, bytes)।"""
+    api = f"{base}/bot{token}/"
+    text = (text or "").strip()
+
+    def fmt(t):
+        return (f"<b>{esc(t)}</b>", "HTML") if bold else (t, None)
+
+    if not file:
+        if not text:
+            return False, "Nothing to send"
+        if len(text) > 4096:
+            return False, "Text too long (max 4096 characters)"
+        body, pm = fmt(text)
+        data = {"chat_id": chat, "text": body}
+        if pm:
+            data["parse_mode"] = pm
+        ok, err = _tg_call(api, "sendMessage", data)
+        return ok, "Posted" if ok else (err or "Failed")
+
+    fname, ctype, content = file
+    ctype = (ctype or "application/octet-stream").lower()
+    kind = "document"
+    if ctype in ("image/jpeg", "image/png") and len(content) <= 10 * 1024 * 1024:
+        kind = "photo"
+    elif ctype == "image/gif":
+        kind = "animation"
+    elif ctype.startswith("video/"):
+        kind = "video"
+    methods = {"photo": "sendPhoto", "animation": "sendAnimation", "video": "sendVideo", "document": "sendDocument"}
+    short = len(text) <= 1024
+    data = {"chat_id": chat}
+    if text and short:
+        body, pm = fmt(text)
+        data["caption"] = body
+        if pm:
+            data["parse_mode"] = pm
+    first = dict(data)
+    if kind == "video":
+        first["supports_streaming"] = "true"
+    ok, err = _tg_call(api, methods[kind], first, kind, (fname, ctype, content))
+    if not ok and kind != "document":
+        ok, err = _tg_call(api, "sendDocument", data, "document", (fname, ctype, content))
+    if not ok:
+        return False, err or "Upload failed"
+    if text and not short:
+        body, pm = fmt(text)
+        d2 = {"chat_id": chat, "text": body[:4096]}
+        if pm:
+            d2["parse_mode"] = pm
+        _tg_call(api, "sendMessage", d2)
+    return True, "Posted"

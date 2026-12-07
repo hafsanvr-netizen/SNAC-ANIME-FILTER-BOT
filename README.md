@@ -69,3 +69,9 @@ uptimerobot.com এ ফ্রি অ্যাকাউন্ট → New Monitor 
 
 ## Backup pin
 Daily backup ফাইল গ্রুপে pin হয় (আগেরটা unpin)। Bot কে গ্রুপে admin করে "Pin messages" অধিকার দিতে হবে।
+
+## ওয়েবসাইট: Anime Library ও Post
+- **Anime Library:** পুরো নাম, Movie/Season, ID ও সব filter সহ দেখায়। প্রতিটার পাশে DELETE বাটন।
+  - `DUPLICATES` বাটন: একই নাম + একই Season/Movie যেটা ২ বার বা বেশি আছে শুধু সেগুলো (ORIGINAL/DUPLICATE চিহ্নসহ)। `DELETE ALL DUPLICATES` চাপলে সবচেয়ে পুরনোটা রেখে বাকিগুলো মুছে যায়।
+  - `ALL` বাটন: সবগুলো।
+- **Post to Group:** গ্রুপ/চ্যানেল বেছে লেখা লিখে বা ছবি/ভিডিও/ফাইল দিয়ে POST NOW চাপলে bot ওখানে পাঠায় (সর্বোচ্চ 48 MB)।

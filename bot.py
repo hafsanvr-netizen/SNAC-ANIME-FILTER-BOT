@@ -16,7 +16,7 @@ from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHand
                           CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters)
 
 from core import (DB, build_caption, esc, load_env, norm, parse_caption,
-                  parse_suggest, split_filters)
+                  parse_suggest, split_filters, tg_post)
 from web import start_server
 
 load_env()
@@ -98,8 +98,23 @@ class Control:
                 "perm_channels": list(PERM_CHANNELS), "perm_groups": list(PERM_GROUPS)}
 
     @staticmethod
-    def find(q):
-        return db.find_anime(q)
+    def library(view, q):
+        return db.library(view, q)
+
+    @staticmethod
+    def post(target, text, bold, file):
+        """ওয়েবসাইট থেকে লেখা/ছবি/ভিডিও/ফাইল allowed গ্রুপ বা চ্যানেলে পাঠায়।"""
+        o = Control.overview()
+        allowed = {int(x) for x in o["groups"] + o["channels"]}
+        if o["backup_group"]:
+            allowed.add(int(o["backup_group"]))
+        try:
+            chat = int(target)
+        except ValueError:
+            return False, "Invalid target"
+        if chat not in allowed:
+            return False, "Target not allowed"
+        return tg_post(TOKEN, chat, text, bold, file)
 
     @staticmethod
     def export_bytes():
@@ -124,6 +139,8 @@ class Control:
         if op == "toggle":
             Control.set_enabled(val == "start")
             return "BOT ONLINE" if val == "start" else "BOT STOPPED"
+        if op == "dedupe":
+            return f"Removed {db.remove_duplicates()} duplicate entries"
         if not re.fullmatch(r"-?\d+", val):
             return "Invalid number"
         n = int(val)
