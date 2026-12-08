@@ -75,3 +75,9 @@ Daily backup ফাইল গ্রুপে pin হয় (আগেরটা u
   - `DUPLICATES` বাটন: একই নাম + একই Season/Movie যেটা ২ বার বা বেশি আছে শুধু সেগুলো (ORIGINAL/DUPLICATE চিহ্নসহ)। `DELETE ALL DUPLICATES` চাপলে সবচেয়ে পুরনোটা রেখে বাকিগুলো মুছে যায়।
   - `ALL` বাটন: সবগুলো।
 - **Post to Group:** গ্রুপ/চ্যানেল বেছে লেখা লিখে বা ছবি/ভিডিও/ফাইল দিয়ে POST NOW চাপলে bot ওখানে পাঠায় (সর্বোচ্চ 48 MB)।
+
+## নতুন ওয়েবসাইট ডিজাইন (v3)
+- লগইন পেজ: আগের hacker ডিজাইনই আছে, মাঝে লোগো (`logo.py` এ ছবি embed করা), উপরে বাঁ পাশে `SNAC`।
+- ভিতরে premium কন্ট্রোল প্যানেল। সেকশন: Overview, Anime Library, Filters, Post, Channels & Groups, Backup, Admins।
+- **`/filter_off <filter নাম>`**: বটে বা ওয়েবসাইটের Filters সেকশনে। ওই filter সব anime থেকে মুছে যায়। কমা দিয়ে একাধিক দেওয়া যায়, যেমন `/filter_off dr, stone`।
+- GitHub এ এখন ৫টা ফাইল: `bot.py`, `core.py`, `web.py`, `logo.py` (নতুন), `requirements.txt`।

@@ -424,6 +424,29 @@ class DB:
                 removed += 1
         return removed
 
+    def list_filters(self, q="", limit=400):
+        """সব filter শব্দ + কোন কোন anime তে আছে।"""
+        rows = self._run("SELECT k.kw AS kw, a.title AS title, a.season AS season, a.type AS type "
+                         "FROM keywords k JOIN anime a ON a.id=k.anime_id ORDER BY k.kw, a.title", fetch="all")
+        groups = {}
+        for r in rows:
+            tag = " (Movie)" if r["type"] == "movie" else (" (S%s)" % r["season"] if r["season"] else "")
+            groups.setdefault(r["kw"], []).append(r["title"] + tag)
+        ql = (q or "").strip().lower()
+        out = [{"kw": k, "n": len(v), "items": v} for k, v in groups.items()
+               if not ql or ql in k or any(ql in t.lower() for t in v)]
+        return out[:limit]
+
+    def remove_filter(self, name):
+        """filter শব্দটা সব anime থেকে মোছে। Returns (কতগুলো anime থেকে মুছল, filter ছাড়া পড়ে থাকা anime)।"""
+        k = norm(name)
+        if not k:
+            return 0, 0
+        n = self._run("DELETE FROM keywords WHERE kw=?", (k,), "rows") or 0
+        orphan = self._run("SELECT COUNT(*) AS n FROM anime WHERE id NOT IN (SELECT anime_id FROM keywords)",
+                           fetch="one")["n"]
+        return n, orphan
+
     def find_anime(self, q="", limit=60):
         q = (q or "").strip().lower()
         if q:

@@ -74,6 +74,20 @@ seed()
 STATE = {"on": db.get_setting("bot_enabled") != "0"}  # website থেকে চালু/বন্ধ
 
 
+def do_filter_off(text):
+    """/filter_off এবং ওয়েবসাইট দুই জায়গাতেই এটা ব্যবহার হয়। কমা দিয়ে একাধিক filter দেওয়া যায়।"""
+    names = split_filters(text)
+    if not names:
+        return "Filter name missing"
+    lines, orphan = [], 0
+    for k in names:
+        n, orphan = db.remove_filter(k)
+        lines.append(f"'{k}' removed from {n} anime" if n else f"'{k}' not found")
+    if orphan:
+        lines.append(f"Note: {orphan} anime now have no filter and can't be searched")
+    return "; ".join(lines)
+
+
 class Control:
     """ওয়েবসাইটের control panel এর জন্য।"""
     password = os.environ.get("WEB_PASSWORD", "medusa")
@@ -100,6 +114,10 @@ class Control:
     @staticmethod
     def library(view, q):
         return db.library(view, q)
+
+    @staticmethod
+    def filters(q):
+        return db.list_filters(q)
 
     @staticmethod
     def post(target, text, bold, file):
@@ -141,6 +159,8 @@ class Control:
             return "BOT ONLINE" if val == "start" else "BOT STOPPED"
         if op == "dedupe":
             return f"Removed {db.remove_duplicates()} duplicate entries"
+        if op == "filter_off":
+            return do_filter_off(val)
         if not re.fullmatch(r"-?\d+", val):
             return "Invalid number"
         n = int(val)
@@ -508,7 +528,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/add_channel &lt;id&gt; — চ্যানেল যোগ\n/remove_channel &lt;id&gt;\n/channels — চ্যানেল লিস্ট\n"
             "/anime_filter_allow — (গ্রুপে) search চালু\n/anime_filter_disallow — (গ্রুপে) বন্ধ\n"
             "/list — সাম্প্রতিক anime\n/delete &lt;id&gt; — মুছুন\n"
-            "/total — কতগুলো anime আছে\n/backup — backup ফাইল নাও\n/restore — backup ফাইল থেকে ফেরত\n"
+            "/filter_off &lt;নাম&gt; — filter মুছুন\n/total — কতগুলো anime আছে\n/backup — backup ফাইল নাও\n/restore — backup ফাইল থেকে ফেরত\n"
             "/add_admin &lt;id&gt; — নতুন admin (owner)\n/remove_admin &lt;id&gt;\n/admins — admin লিস্ট\n"
             "/snac_backup_file_group — (গ্রুপে) নতুন anime এর কপি জমা হবে\n"
             "/snac_backup_file_group_off — (গ্রুপে) বন্ধ\n\n"
@@ -576,6 +596,15 @@ def owner_only(fn):
         if update.effective_user and update.effective_user.id in ADMINS:
             await fn(update, context)
     return wrap
+
+
+@admin_only
+async def filter_off_cmd(update, context):
+    if not context.args:
+        await update.message.reply_text("Usage: /filter_off <filter name>\nউদাহরণ: /filter_off dr stone\n"
+                                        "একাধিক হলে কমা দিয়ে: /filter_off dr, stone")
+        return
+    await update.message.reply_text("🗑 " + do_filter_off(" ".join(context.args)))
 
 
 @admin_only
@@ -801,6 +830,7 @@ def main():
     app.add_handler(CommandHandler("list", list_anime))
     app.add_handler(CommandHandler("delete", delete_anime))
     app.add_handler(CommandHandler(["total", "stats"], total_cmd))
+    app.add_handler(CommandHandler("filter_off", filter_off_cmd))
     app.add_handler(CommandHandler("add_admin", add_admin_cmd))
     app.add_handler(CommandHandler("remove_admin", remove_admin_cmd))
     app.add_handler(CommandHandler("admins", admins_cmd))
