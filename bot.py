@@ -15,7 +15,7 @@ from telegram.constants import ParseMode
 from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler,
                           CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters)
 
-from core import (DB, build_caption, esc, load_env, norm, parse_caption,
+from core import (DB, MOOD_HELP, build_caption, esc, load_env, norm, parse_caption,
                   parse_suggest, split_filters, tg_post)
 from web import start_server
 
@@ -280,6 +280,11 @@ async def advance(context, owner):
 async def new_pending(context, owner, photo_id, caption, post_link, src_chat, src_msg):
     if db.source_seen(src_chat, src_msg):
         return False
+    await queue_pending(context, owner, photo_id, caption, post_link, src_chat, src_msg)
+    return True
+
+
+async def queue_pending(context, owner, photo_id, caption, post_link, src_chat, src_msg):
     waiting = db.active(owner) is not None
     db.add_pending(owner, photo_id, caption, post_link, src_chat, src_msg)
     if waiting:
@@ -287,7 +292,22 @@ async def new_pending(context, owner, photo_id, caption, post_link, src_chat, sr
         await context.bot.send_message(owner, f"🕒 নতুন পোস্ট queue তে যোগ হয়েছে ({n}টি অপেক্ষায়)।")
     else:
         await advance(context, owner)
-    return True
+
+
+async def close_others(context, p, by):
+    """একজন owner filter দিলে বাকিদের কাছ থেকে ওই পোস্ট সরিয়ে দেয়।"""
+    for other in db.other_pending(p):
+        was_active = other["status"] != "new"
+        db.update_pending(other["id"], status="skipped")
+        if not was_active:
+            continue
+        try:
+            await context.bot.send_message(
+                other["owner"], f"✅ {summary(p)} — অন্য owner (<code>{by}</code>) যোগ করে দিয়েছে।",
+                parse_mode=ParseMode.HTML)
+            await advance(context, other["owner"])
+        except Exception as e:
+            log.warning("Owner %s কে জানানো যায়নি: %s", other["owner"], e)
 
 
 def extract_link(msg):
@@ -324,7 +344,10 @@ def clean_link(text):
 
 async def finish(context, pid, link):
     p = db.get_pending(pid)
+    if p["status"] in ("done", "skipped"):
+        return
     aid = db.finish(pid, link)
+    await close_others(context, p, p["owner"])
     await backup_to_group(context, aid)
     await context.bot.send_message(
         p["owner"],
@@ -398,8 +421,18 @@ async def channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not db.has_channel(m.chat_id):
         return
-    await new_pending(context, ADMINS[0], m.photo[-1].file_id, m.caption,
-                      extract_link(m), m.chat_id, m.message_id)
+    if db.source_seen(m.chat_id, m.message_id):
+        return
+    link = extract_link(m)
+    for owner in dict.fromkeys(ADMINS):  # সব owner পাবে
+        try:
+            await queue_pending(context, owner, m.photo[-1].file_id, m.caption,
+                                link, m.chat_id, m.message_id)
+        except Exception as e:  # যেমন: owner এখনো bot এ /start দেয়নি
+            log.warning("Owner %s কে পাঠানো যায়নি: %s", owner, e)
+            stuck = db.active(owner)
+            if stuck and stuck["src_msg"] == m.message_id and stuck["src_chat"] == m.chat_id:
+                db.update_pending(stuck["id"], status="new")  # পরে আবার পাঠানো যাবে
 
 
 async def admin_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -553,6 +586,9 @@ async def group_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     _last_use[m.from_user.id] = now
 
+    if sug == "mood":
+        await m.reply_text(MOOD_HELP, parse_mode=ParseMode.HTML)
+        return
     if sug is not None:
         a = db.random_anime(sug)
         if not a:

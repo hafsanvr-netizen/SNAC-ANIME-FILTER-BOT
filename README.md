@@ -35,6 +35,7 @@ uptimerobot.com এ ফ্রি অ্যাকাউন্ট → New Monitor 
 | তারপর | bot inbox এ filter নাম (কমা দিয়ে) → Watch Now লিংক চাইবে |
 | সার্চ | গ্রুপে anime এর নাম বা filter লেখো |
 | Suggest | `suggest`, `suggest me` → random; `suggest action` → genre থেকে random |
+| Mood | `suggest mood` → লিস্ট; `suggest funny / love / fight / chill / brain / dark / sad / short / long / movie` |
 | অন্যান্য | `/list`, `/delete <id>`, `/channels`, `/remove_channel <id>`, `/anime_filter_disallow` |
 
 ## নতুন কমান্ড
@@ -63,6 +64,9 @@ uptimerobot.com এ ফ্রি অ্যাকাউন্ট → New Monitor 
 
 ## পার্মানেন্ট সেটিং
 `bot.py` এর `PERM_CHANNELS`, `PERM_GROUPS`, `PERM_BACKUP_GROUP` প্রতিবার চালুর সময় নিজে যোগ হয়, ডাটা মুছলেও ফিরে আসে।
+
+## একাধিক owner
+`ADMIN_IDS` এ সব owner এর id কমা দিয়ে লেখো। চ্যানেলের নতুন পোস্ট সবার inbox এ যায়; একজন filter দিলে বাকিদের থেকে সরে যায়। প্রত্যেক owner কে আগে bot এ `/start` দিতে হবে।
 
 ## লিংক
 ফরওয়ার্ড/চ্যানেল পোস্টের `WATCH & DOWNLOAD` লেখার hyperlink (বা URL বাটন) থেকেই লিংক নেওয়া হয়, তাই bot শুধু filter নাম চায়।

@@ -158,6 +158,51 @@ def parse_suggest(text):
     return "" if g in ("", "anime") else g
 
 
+# ───────────────────────── moods ─────────────────────────
+MOODS = {  # mood -> genre ট্যাগে যা খোঁজা হবে
+    "funny": r"comedy|comady|comdey",
+    "love": r"romance|romence|romanc\b",
+    "fight": r"action",
+    "chill": r"slice of life",
+    "brain": r"mystery|psychological|thriller",
+    "dark": r"dark|horror|thriller",
+    "sad": r"\bsad\b|emotional|tragedy",  # caption এ Genres: Sad লিখলেও ধরবে
+}
+SAD_TITLES = (  # হাতে বাছা; নতুন নাম এখানে যোগ করা যাবে
+    "Your lie in April", "A Silent Voice", "Grave of the Fireflies", "I Want to Eat Your Pancreas",
+    "Into the Forest of Fireflies’ Light", "5 Centimeters per Second", "Josee, the Tiger and the Fish",
+    "The Tunnel to Summer, the Exit of Goodbyes", "Summer Ghost", "To Me, the One Who Loved You",
+    "Wolf Children", "Takopi's Original Sin",
+)
+BLOCKED_SUGGEST = r"hentai"  # কোনো suggest এ আসবে না
+MOOD_HELP = ("🎭 <b>Mood বেছে নাও</b>\n\n" + "\n".join(
+    f"<code>suggest {m}</code>" for m in (*MOODS, "short", "long", "movie")))
+
+
+def mood_match(a, mood):
+    """anime টা এই mood/genre এর সাথে মেলে কিনা। mood খালি হলে সব মেলে।"""
+    genres = norm(a.get("genres")).replace("_", " ")
+    if re.search(BLOCKED_SUGGEST, genres):
+        return False
+    if not mood:
+        return True
+    if mood == "movie":
+        return a.get("type") == "movie"
+    if mood in ("short", "long"):
+        eps = str(a.get("episodes") or "")
+        n = re.match(r"\s*(\d+)", eps)
+        if a.get("type") != "season" or not n:
+            return False
+        if mood == "long":
+            return int(n.group(1)) >= 50
+        first = str(a.get("season") or "1").strip() in ("1", "01")
+        return first and int(n.group(1)) <= 13 and "ongoing" not in eps.lower()
+    if mood == "sad" and norm(a.get("title")) in {norm(t) for t in SAD_TITLES}:
+        return True
+    pattern = MOODS.get(mood) or rf"(?<!\w){re.escape(mood)}"
+    return bool(re.search(pattern, genres))
+
+
 # ───────────────────────── database ─────────────────────────
 SQLITE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS anime(
@@ -313,6 +358,14 @@ class DB:
         return self._pending(self._run(
             f"SELECT * FROM pending WHERE owner=? AND status IN ({q}) ORDER BY id LIMIT 1",
             (owner, *ACTIVE), "one"))
+
+    def other_pending(self, p):
+        """একই চ্যানেল পোস্ট অন্য owner দের কাছে যেগুলো এখনো বাকি।"""
+        if p["src_chat"] is None or p["src_msg"] is None:
+            return []
+        rows = self._run("SELECT * FROM pending WHERE src_chat=? AND src_msg=? AND id<>? "
+                         "AND status NOT IN ('done','skipped')", (p["src_chat"], p["src_msg"], p["id"]), "all")
+        return [self._pending(r) for r in rows]
 
     def next_new(self, owner):
         return self._pending(self._run(
@@ -483,11 +536,8 @@ class DB:
         return rows[:limit]
 
     def random_anime(self, genre=""):
-        if not genre:
-            return self._run("SELECT * FROM anime ORDER BY RANDOM() LIMIT 1", fetch="one")
         g = norm(genre)
-        pool = [r for r in self._run("SELECT * FROM anime WHERE genres IS NOT NULL", fetch="all")
-                if re.search(rf"(?<!\w){re.escape(g)}", norm(r["genres"]))]
+        pool = [r for r in self._run("SELECT * FROM anime", fetch="all") if mood_match(r, g)]
         return random.choice(pool) if pool else None
 
     # -- admins / settings --
