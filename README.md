@@ -68,11 +68,17 @@ uptimerobot.com এ ফ্রি অ্যাকাউন্ট → New Monitor 
 ## একাধিক owner
 `ADMIN_IDS` এ সব owner এর id কমা দিয়ে লেখো। চ্যানেলের নতুন পোস্ট সবার inbox এ যায়; একজন filter দিলে বাকিদের থেকে সরে যায়। প্রত্যেক owner কে আগে bot এ `/start` দিতে হবে।
 
+## নতুন ফিচার
+- যেকোনো লেখার ভিতরে filter থাকলে anime দেয় (সাধারণ শব্দের তালিকা `core.py` এর `EXACT_ONLY`)
+- `suggest new`: গত ৩০ দিনে যোগ হওয়া সব। `suggest random / best / good`: random
+- আরও mood: isekai, magic, adventure, school, sports, horror, supernatural, food, official, fandub
+- 🎲 আরেকটা বাটন, mood বাটন, `/help`, `/request নাম`
+
 ## লিংক
 ফরওয়ার্ড/চ্যানেল পোস্টের `WATCH & DOWNLOAD` লেখার hyperlink (বা URL বাটন) থেকেই লিংক নেওয়া হয়, তাই bot শুধু filter নাম চায়।
 
 ## Backup pin
-Daily backup ফাইল গ্রুপে pin হয় (আগেরটা unpin)। Bot কে গ্রুপে admin করে "Pin messages" অধিকার দিতে হবে।
+প্রতি ৬ ঘণ্টায় backup ফাইল গ্রুপে যায় ও pin হয় (আগেরটা unpin)। Bot কে গ্রুপে admin করে "Pin messages" অধিকার দিতে হবে।
 
 ## ওয়েবসাইট: Anime Library ও Post
 - **Anime Library:** পুরো নাম, Movie/Season, ID ও সব filter সহ দেখায়। প্রতিটার পাশে DELETE বাটন।
@@ -83,5 +89,5 @@ Daily backup ফাইল গ্রুপে pin হয় (আগেরটা u
 ## নতুন ওয়েবসাইট ডিজাইন (v3)
 - লগইন পেজ: আগের hacker ডিজাইনই আছে, মাঝে লোগো (`logo.py` এ ছবি embed করা), উপরে বাঁ পাশে `SNAC`।
 - ভিতরে premium কন্ট্রোল প্যানেল। সেকশন: Overview, Anime Library, Filters, Post, Channels & Groups, Backup, Admins।
-- **`/filter_off <filter নাম>`**: বটে বা ওয়েবসাইটের Filters সেকশনে। ওই filter সব anime থেকে মুছে যায়। কমা দিয়ে একাধিক দেওয়া যায়, যেমন `/filter_off dr, stone`।
+- **`/filter_off <filter নাম>`**: বটে বা ওয়েবসাইটের Filters সেকশনে। ওই filter সব anime থেকে মুছে যায়। কমা দিয়ে একাধিক দেওয়া যায়, যেমন `/filter_off Re : zero, Re zero, Re:zero`।
 - GitHub এ এখন ৫টা ফাইল: `bot.py`, `core.py`, `web.py`, `logo.py` (নতুন), `requirements.txt`।

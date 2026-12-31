@@ -10,12 +10,13 @@ import unicodedata
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto,
+                      Update)
 from telegram.constants import ParseMode
 from telegram.ext import (Application, ApplicationHandlerStop, CallbackQueryHandler,
                           CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters)
 
-from core import (DB, MOOD_HELP, build_caption, esc, load_env, norm, parse_caption,
+from core import (DB, MOOD_HELP, MOOD_NAMES, build_caption, esc, load_env, norm, parse_caption,
                   parse_suggest, split_filters, tg_post)
 from web import start_server
 
@@ -53,6 +54,7 @@ def keep_alive():
 
 EXTRA_ADMINS = set(db.admins())  # /add_admin দিয়ে যোগ করা admin
 BD_KEY = "backup_group"
+BACKUP_EVERY = 6 * 3600  # ৬ ঘণ্টা পরপর
 POWERED_URL = os.environ.get("POWERED_URL", "https://t.me/SNAC_hindi_anime")
 
 # ── পার্মানেন্ট সেটিং (প্রতিবার চালুর সময় নিজে নিজে যোগ হয়, ডাটা মুছলেও ফিরে আসে) ──
@@ -209,8 +211,15 @@ def kb(*rows):
 
 
 # ───────────────────────── card sender ─────────────────────────
-async def send_card(bot, chat_id, a, reply_to=None):
-    markup = InlineKeyboardMarkup([[InlineKeyboardButton(WATCH, url=a["link"])]])
+def card_markup(a, more=None):
+    rows = [[InlineKeyboardButton(WATCH, url=a["link"])]]
+    if more:
+        rows.append([InlineKeyboardButton("🎲 Another one", callback_data=more)])
+    return InlineKeyboardMarkup(rows)
+
+
+async def send_card(bot, chat_id, a, reply_to=None, more=None):
+    markup = card_markup(a, more)
     await bot.send_photo(
         chat_id, a["photo_id"], caption=build_caption(a, ICONS, POWERED_BY, POWERED_URL),
         parse_mode=ParseMode.HTML, reply_markup=markup,
@@ -241,7 +250,7 @@ async def send_prompt(context, p):
                     [("⏭ Skip", f"a:skip:{pid}")])
     elif st == "ask_filters":
         text = (head + "🔎 <b>Filter নাম</b> দাও (কমা দিয়ে আলাদা করে)\nলিংক পোস্ট থেকেই নেওয়া হবে।\n"
-                "উদাহরণ: <code>Dr, dr stone, stone</code>")
+                "উদাহরণ: <code>Re : zero, Re zero, Re:zero</code>")
         rows = []
         old = db.find_by_title(p["data"].get("title"))
         if old:
@@ -407,7 +416,9 @@ async def admin_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         d = parse_caption(m.caption)
         if d.get("title") and d.get("type"):
             if not db.exists_same(d["title"], d.get("season"), d.get("movie"), link):
-                db.add_anime(d, m.photo[-1].file_id, link, None, None, split_filters(fm.group(1)))
+                aid = db.add_anime(d, m.photo[-1].file_id, link, None, None, split_filters(fm.group(1)))
+                date = getattr(origin, "date", None)  # backup কপি যেদিন পাঠানো হয়েছিল
+                db.set_created(aid, date.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S") if date else None)
                 await note_import(context, uid)
             return
     ok = await new_pending(context, uid, m.photo[-1].file_id, m.caption, link, src_chat, src_msg)
@@ -567,44 +578,176 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "/snac_backup_file_group_off — (গ্রুপে) বন্ধ\n\n"
             "পোস্ট forward করলেও যোগ হবে।", parse_mode=ParseMode.HTML)
     else:
-        await update.message.reply_text("✨ Anime Search Bot — আমাকে অনুমোদিত গ্রুপে anime এর নাম লিখে সার্চ করো।")
+        await update.message.reply_text(HELP_TEXT, parse_mode=ParseMode.HTML)
+
+
+# ───────────────────────── help / request ─────────────────────────
+HELP_TEXT = (
+    "✨ <b>SNAC Anime Bot</b>\n\n"
+    "<blockquote>🔍 <b>Search:</b> type an anime name, e.g. <code>Re:zero</code>\n"
+    "💬 <b>Mention me:</b> with the anime name\n"
+    "🎲 <b>Random:</b> <code>suggest</code>\n"
+    "🆕 <b>New:</b> <code>suggest new</code>\n"
+    "🎭 <b>Mood:</b> <code>suggest mood</code>\n"
+    "📨 <b>Request:</b> <code>/request anime name</code></blockquote>")
+_last_request = {}
+
+
+async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text(HELP_TEXT, parse_mode=ParseMode.HTML)
+
+
+async def request_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    m, user = update.effective_message, update.effective_user
+    if not m or not user:
+        return
+    if m.chat.type != "private" and not db.group_allowed(m.chat_id):
+        return
+    name = " ".join(context.args or [])[:100]
+    if not name:
+        await m.reply_text("Use it like this: <code>/request Re:zero</code>", parse_mode=ParseMode.HTML)
+        return
+    if time.time() - _last_request.get(user.id, 0) < 600:
+        await m.reply_text("⏳ Please wait 10 minutes before your next request.")
+        return
+    sent = 0
+    for owner in dict.fromkeys(ADMINS):
+        try:
+            await context.bot.send_message(
+                owner, f"📨 <b>Anime Request</b>\n\n🎞 {esc(name)}\n👤 {esc(user.full_name)} "
+                       f"(<code>{user.id}</code>)", parse_mode=ParseMode.HTML)
+            sent += 1
+        except Exception as e:
+            log.warning("request %s কে পাঠানো যায়নি: %s", owner, e)
+    if sent:
+        _last_request[user.id] = time.time()
+    await m.reply_text("✅ Request sent!" if sent else "😔 Couldn't send it right now, please try again later.")
 
 
 # ───────────────────────── group search / suggest ─────────────────────────
+def more_data(uid, mood):
+    return f"more:{uid}:{mood.encode()[:30].decode(errors='ignore')}"
+
+
+def mood_menu(uid):
+    names = list(MOOD_NAMES)
+    return kb(*[[(n.title(), f"mood:{uid}:{n}") for n in names[i:i + 3]] for i in range(0, len(names), 3)])
+
+
+def pick_menu(results, uid):
+    rows = []
+    for a in results:
+        tag = f"S{a['season']}" if a["season"] else "Movie" if a["type"] == "movie" else ""
+        rows.append([(f"🎞 {a['title']} • {tag}".strip(" •"), f"pick:{a['id']}:{uid}")])
+    return kb(*rows)
+
+
+def new_menu(results, uid, page=0):
+    """নতুন anime এর লিস্ট, প্রতি পাতায় ১০টা।"""
+    pages = max(1, (len(results) + 9) // 10)
+    page = max(0, min(page, pages - 1))
+    rows = list(pick_menu(results[page * 10:page * 10 + 10], uid).inline_keyboard)
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ Back", callback_data=f"new:{uid}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"new:{uid}:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    return InlineKeyboardMarkup(rows)
+
+
+async def new_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    _, uid, page = q.data.split(":")
+    if q.from_user.id != int(uid):
+        await q.answer("Type suggest new to get your own list 🙂", show_alert=True)
+        return
+    await q.answer()
+    try:
+        await q.edit_message_reply_markup(new_menu(db.latest(), uid, int(page)))
+    except Exception as e:
+        log.warning("new list page: %s", e)
+
+
 async def group_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     m, chat = update.effective_message, update.effective_chat
     if not m or not m.text or not m.from_user or m.from_user.is_bot:
         return
-    if not db.group_allowed(chat.id) or len(m.text) > 80:
+    if not db.group_allowed(chat.id):
         return
-    sug = parse_suggest(m.text)
-    results = [] if sug is not None else db.search(m.text)
-    if sug is None and not results:
+    uid = m.from_user.id
+    text, mentioned = m.text, False
+    me = context.bot.username
+    if me:
+        text, hits = re.subn(rf"(?i)@{re.escape(me)}(?!\w)", " ", text)
+        mentioned, text = hits > 0, text.strip()
+    if mentioned and not norm(text):  # শুধু mention করলে
+        if time.time() - _last_use.get(uid, 0) >= COOLDOWN:
+            _last_use[uid] = time.time()
+            await m.reply_text("👋 <b>Type an anime name and I'll send it to you!</b>\n"
+                               "Example: <code>Re:zero</code>", parse_mode=ParseMode.HTML)
+        return
+    sug = parse_suggest(text)
+    a, results = None, []
+    if sug == "new":
+        results = db.latest()
+    elif sug is not None and sug != "mood":
+        a = db.random_anime(sug)
+    if sug is None or (sug not in ("", "new", "mood") and not a):
+        results = db.search(text)
+    if sug is None and not results and not mentioned:
         return
     now = time.time()
-    if now - _last_use.get(m.from_user.id, 0) < COOLDOWN:
+    if now - _last_use.get(uid, 0) < COOLDOWN:
         return
-    _last_use[m.from_user.id] = now
+    _last_use[uid] = now
 
     if sug == "mood":
-        await m.reply_text(MOOD_HELP, parse_mode=ParseMode.HTML)
-        return
-    if sug is not None:
-        a = db.random_anime(sug)
-        if not a:
-            txt = "😔 এই genre এ কিছু পাওয়া যায়নি।" if sug else "😔 ডাটাবেসে এখনো কিছু নেই।"
-            await m.reply_text(f"<b>{txt}</b>", parse_mode=ParseMode.HTML)
-            return
-        await send_card(context.bot, chat.id, a, m.message_id)
+        await m.reply_text("🎭 <b>What's your mood?</b>", parse_mode=ParseMode.HTML,
+                           reply_markup=mood_menu(uid))
+    elif a:
+        await send_card(context.bot, chat.id, a, m.message_id, more_data(uid, sug))
+    elif sug == "new" and results:
+        await m.reply_text(f"<b>🆕 New in the last 30 days ({len(results)}) 👇</b>", parse_mode=ParseMode.HTML,
+                           reply_markup=new_menu(results, uid))
+    elif sug == "new":
+        await m.reply_text("<b>😊 No new anime added in the last 30 days.</b>", parse_mode=ParseMode.HTML)
     elif len(results) == 1:
         await send_card(context.bot, chat.id, results[0], m.message_id)
-    else:
-        rows = []
-        for a in results:
-            tag = f"S{a['season']}" if a["season"] else "Movie" if a["type"] == "movie" else ""
-            rows.append([(f"🎞 {a['title']} • {tag}".strip(" •"), f"pick:{a['id']}:{m.from_user.id}")])
+    elif results:
         await m.reply_text("<b>🔍 Multiple results found — pick one 👇</b>", parse_mode=ParseMode.HTML,
-                           reply_markup=kb(*rows))
+                           reply_markup=pick_menu(results, uid))
+    else:
+        await m.reply_text("<b>😔 Sorry, I couldn't find that. Try <code>suggest mood</code> or <code>/request name</code>.</b>",
+                           parse_mode=ParseMode.HTML)
+
+
+async def suggest_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """mood বাটন এবং 🎲 আরেকটা বাটন।"""
+    q = update.callback_query
+    kind, uid, mood = q.data.split(":", 2)
+    if q.from_user.id != int(uid):
+        await q.answer("Type suggest to get your own 🙂", show_alert=True)
+        return
+    if not db.group_allowed(q.message.chat_id):
+        await q.answer()
+        return
+    a = db.random_anime(mood)
+    if not a:
+        await q.answer("Nothing found for this mood", show_alert=True)
+        return
+    await q.answer()
+    more = more_data(uid, mood)
+    if kind == "mood":
+        await send_card(context.bot, q.message.chat_id, a, None, more)
+        return
+    try:  # একই মেসেজে বদলায়, গ্রুপ ভরে যায় না
+        await q.edit_message_media(
+            InputMediaPhoto(a["photo_id"], caption=build_caption(a, ICONS, POWERED_BY, POWERED_URL),
+                            parse_mode=ParseMode.HTML), reply_markup=card_markup(a, more))
+    except Exception as e:
+        log.warning("আরেকটা দেখানো যায়নি: %s", e)
 
 
 async def pick_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -637,8 +780,8 @@ def owner_only(fn):
 @admin_only
 async def filter_off_cmd(update, context):
     if not context.args:
-        await update.message.reply_text("Usage: /filter_off <filter name>\nউদাহরণ: /filter_off dr stone\n"
-                                        "একাধিক হলে কমা দিয়ে: /filter_off dr, stone")
+        await update.message.reply_text("Usage: /filter_off <filter name>\nউদাহরণ: /filter_off Re:zero\n"
+                                        "একাধিক হলে কমা দিয়ে: /filter_off Re : zero, Re zero, Re:zero")
         return
     await update.message.reply_text("🗑 " + do_filter_off(" ".join(context.args)))
 
@@ -829,26 +972,31 @@ async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
         raise ApplicationHandlerStop
 
 
-async def daily_backup_loop(app):
-    """প্রতি ২৪ ঘণ্টায় backup ফাইল backup group এ পাঠায় (গ্রুপ না থাকলে owner কে)।"""
+async def auto_backup_loop(app):
+    """প্রতি ৬ ঘণ্টায় backup ফাইল backup group এ পাঠায় (গ্রুপ না থাকলে owner কে)।"""
     await asyncio.sleep(30)
     while True:
         try:
             last = float(db.get_setting("last_backup") or 0)
-            if time.time() - last >= 86400 and db.count() > 0 and STATE["on"]:
+            if time.time() - last >= BACKUP_EVERY and db.count() > 0 and STATE["on"]:
                 gid = db.get_setting(BD_KEY)
                 target = int(gid) if gid else ADMINS[0]
-                msg = await send_backup_file(app.bot, target, f"Auto Backup (প্রতি ২৪ ঘণ্টা) • {db.count()} anime")
+                msg = await send_backup_file(app.bot, target, f"Auto Backup (প্রতি ৬ ঘণ্টা) • {db.count()} anime")
                 await pin_backup(app.bot, target, msg)
                 db.set_setting("last_backup", int(time.time()))
-                log.info("Daily backup sent to %s", target)
+                log.info("Auto backup sent to %s", target)
         except Exception as e:
-            log.warning("daily backup failed: %s", e)
-        await asyncio.sleep(600)
+            log.warning("auto backup failed: %s", e)
+        await asyncio.sleep(300)
 
 
 async def post_init(app):
-    app.bot_data["daily_backup"] = asyncio.create_task(daily_backup_loop(app))
+    app.bot_data["auto_backup"] = asyncio.create_task(auto_backup_loop(app))
+    try:
+        await app.bot.set_my_commands([BotCommand("start", "Start"), BotCommand("help", "Help"),
+                                       BotCommand("request", "Request an anime")])
+    except Exception as e:
+        log.warning("command menu সেট হয়নি: %s", e)
 
 
 def main():
@@ -858,6 +1006,8 @@ def main():
     app = Application.builder().token(TOKEN).post_init(post_init).build()
     app.add_handler(TypeHandler(Update, gate), group=-1)
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("request", request_cmd))
     app.add_handler(CommandHandler("add_channel", add_channel))
     app.add_handler(CommandHandler("remove_channel", remove_channel))
     app.add_handler(CommandHandler("channels", list_channels))
@@ -877,6 +1027,8 @@ def main():
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.Document.ALL, admin_doc))
     app.add_handler(CallbackQueryHandler(admin_cb, pattern=r"^a:"))
     app.add_handler(CallbackQueryHandler(pick_cb, pattern=r"^pick:"))
+    app.add_handler(CallbackQueryHandler(new_cb, pattern=r"^new:"))
+    app.add_handler(CallbackQueryHandler(suggest_cb, pattern=r"^(mood|more):"))
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & filters.PHOTO, channel_post))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.PHOTO, admin_photo))
     app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, admin_text))

@@ -432,7 +432,7 @@ def _sec_sources(o):
 def _sec_backup(o):
     return (_title("Backup", "Keep your data safe and bring it back any time.")
             + '<div class="card"><h2>Backup group</h2><div class="kv"><span>Current</span><b>%s</b></div>%s'
-              '<p class="mut">New anime copies and the daily backup file go here. Last auto backup: %s</p></div>' % (
+              '<p class="mut">New anime copies and the 6-hourly backup file go here. Last auto backup: %s</p></div>' % (
                   h(o["backup_group"]) if o["backup_group"] else "not set", _add("set_bd", "-100xxxxxxxxxx", "Set"),
                   h(_fmt_time(o["last_backup"])))
             + '<div class="card"><h2>Download &amp; restore</h2><div class="two">'

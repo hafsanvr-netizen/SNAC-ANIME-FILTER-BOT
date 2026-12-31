@@ -13,6 +13,7 @@ import threading
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 try:
@@ -155,7 +156,9 @@ def parse_suggest(text):
         return None
     g = re.sub(r"^(me|some|an|a)\s+", "", m.group(1))
     g = re.sub(r"\s+anime$", "", g).strip()
-    return "" if g in ("", "anime") else g
+    if g in ("new", "latest"):
+        return "new"
+    return "" if g in ("", "anime", "random", "best", "good") else g
 
 
 # ───────────────────────── moods ─────────────────────────
@@ -167,6 +170,14 @@ MOODS = {  # mood -> genre ট্যাগে যা খোঁজা হবে
     "brain": r"mystery|psychological|thriller",
     "dark": r"dark|horror|thriller",
     "sad": r"\bsad\b|emotional|tragedy",  # caption এ Genres: Sad লিখলেও ধরবে
+    "isekai": r"isekai",
+    "magic": r"magic|fantasy",
+    "adventure": r"adventure",
+    "school": r"school",
+    "sports": r"sports|football|basketball|racing",
+    "horror": r"horror",
+    "supernatural": r"supernatural",
+    "food": r"cooking",
 }
 SAD_TITLES = (  # হাতে বাছা; নতুন নাম এখানে যোগ করা যাবে
     "Your lie in April", "A Silent Voice", "Grave of the Fireflies", "I Want to Eat Your Pancreas",
@@ -175,8 +186,9 @@ SAD_TITLES = (  # হাতে বাছা; নতুন নাম এখান
     "Wolf Children", "Takopi's Original Sin",
 )
 BLOCKED_SUGGEST = r"hentai"  # কোনো suggest এ আসবে না
+MOOD_NAMES = (*MOODS, "short", "long", "movie", "official", "fandub")
 MOOD_HELP = ("🎭 <b>Mood বেছে নাও</b>\n\n" + "\n".join(
-    f"<code>suggest {m}</code>" for m in (*MOODS, "short", "long", "movie")))
+    f"<code>suggest {m}</code>" for m in MOOD_NAMES))
 
 
 def mood_match(a, mood):
@@ -186,6 +198,8 @@ def mood_match(a, mood):
         return False
     if not mood:
         return True
+    if mood in ("official", "fandub"):
+        return mood in norm(a.get("language"))
     if mood == "movie":
         return a.get("type") == "movie"
     if mood in ("short", "long"):
@@ -201,6 +215,16 @@ def mood_match(a, mood):
         return True
     pattern = MOODS.get(mood) or rf"(?<!\w){re.escape(mood)}"
     return bool(re.search(pattern, genres))
+
+
+# সাধারণ কথাবার্তায় বেশি আসে এমন filter: শুধু পুরো মেসেজটা এটাই হলে কাজ করবে
+EXACT_ONLY = {
+    "hello", "really", "another", "monster", "bubble", "smoking", "shoot", "erased", "appraiser",
+    "overflow", "over flow", "look back", "with you", "even though", "the summer", "the garden",
+    "the angel", "the ribbon", "the daily life", "the misfit", "the laid", "the exiled",
+    "the detective", "become the strongest", "reincarnated in another world", "rule the world",
+    "classroom", "spirited", "fireworks", "basketball",
+}
 
 
 # ───────────────────────── database ─────────────────────────
@@ -508,22 +532,40 @@ class DB:
         return self.list_anime(limit)
 
     # -- search / suggest --
+    def latest(self, days=30):
+        """গত `days` দিনে যোগ হওয়া anime, নতুনটা আগে।"""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        rows = self._run("SELECT * FROM anime ORDER BY id DESC", fetch="all")
+        rows = [r for r in rows if str(r.get("created") or "")[:19] >= cutoff and mood_match(r, "")]
+        return sorted(rows, key=lambda r: str(r["created"])[:19], reverse=True)
+
+    def set_created(self, aid, created):
+        """restore করার সময় আসল যোগ করার তারিখ বসায়; তারিখ না জানলে পুরনো ধরা হয়।"""
+        self._run("UPDATE anime SET created=? WHERE id=?", (created or "1970-01-01 00:00:00", aid))
+
     def search(self, text, limit=8, max_words=6):
         q = norm(text)
         if len(q) < 2:
             return []
         words = len(q.split())
-        best = {}
-        for r in self._run("SELECT anime_id, kw FROM keywords", fetch="all"):
-            kw, score = r["kw"], 0
-            if q == kw:
-                score = 3
-            elif words <= max_words and len(kw) >= 3 and re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", q):
-                score = 2
-            elif words <= max_words and len(q) >= 3 and re.search(rf"(?<!\w){re.escape(q)}(?!\w)", kw):
-                score = 1
-            if score and score > best.get(r["anime_id"], 0):
-                best[r["anime_id"]] = score
+        rows = self._run("SELECT anime_id, kw FROM keywords", fetch="all")
+        rows += [{"anime_id": r["anime_id"], "kw": "re zero"} for r in rows if r["kw"] == "rezero"]
+        best = {r["anime_id"]: 3 for r in rows if r["kw"] == q}
+        if not best:  # যেকোনো লেখার ভিতরে filter খোঁজা
+            found = []  # (start, end, anime_id)
+            for r in rows:
+                kw = r["kw"]
+                if len(kw) < 3 or kw in EXACT_ONLY:
+                    continue
+                for m in re.finditer(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", q):
+                    found.append((m.start(), m.end(), r["anime_id"]))
+            for s, e, aid in found:  # লম্বা filter এর ভিতরের ছোট filter বাদ
+                if not any(x <= s and e <= y and y - x > e - s for x, y, _ in found):
+                    best[aid] = 2
+        if not best and words <= max_words and len(q) >= 3:  # নামের একটা অংশ লিখলে
+            for r in rows:
+                if re.search(rf"(?<!\w){re.escape(q)}(?!\w)", r["kw"]):
+                    best[r["anime_id"]] = 1
         if not best:
             return []
         top = max(best.values())
@@ -575,7 +617,7 @@ class DB:
             kws.setdefault(r["anime_id"], []).append(r["kw"])
         anime = []
         for r in self._run("SELECT * FROM anime ORDER BY id", fetch="all"):
-            r.pop("created", None)
+            r["created"] = str(r.get("created") or "")[:19]
             r["keywords"] = kws.get(r.pop("id"), [])
             anime.append(r)
         return {"snac_backup": 1, "anime": anime, "channels": self.channels(),
@@ -590,8 +632,9 @@ class DB:
             elif self.exists_same(a["title"], a.get("season"), a.get("movie"), a["link"]):
                 skipped += 1
             else:
-                self.add_anime(a, a["photo_id"], a["link"], a.get("src_chat"), a.get("src_msg"),
-                               a.get("keywords", []))
+                aid = self.add_anime(a, a["photo_id"], a["link"], a.get("src_chat"), a.get("src_msg"),
+                                     a.get("keywords", []))
+                self.set_created(aid, a.get("created"))
                 added += 1
         for c in data.get("channels", []):
             self.add_channel(int(c))
